@@ -1,0 +1,14 @@
+{
+  "name": "examination-management-portal-frontend",
+  "version": "1.0.0",
+  "description": "MAD-2 Examination Management Portal Vue.js Frontend",
+  "scripts": {
+    "serve": "vue-cli-service serve",
+    "build": "vue-cli-service build"
+  },
+  "dependencies": {
+    "vue": "^3.3.4",
+    "bootstrap": "^5.3.3",
+    "chart.js": "^4.4.2"
+  }
+}
