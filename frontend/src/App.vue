@@ -17,6 +17,8 @@
       </div>
 
       <!-- Role Views -->
+      <AdminDashboard v-if="currentUser && currentUser.role === 'admin' && currentTab === 'dashboard'" :stats="stats" />
+      <AnalyticsChart v-if="currentUser && currentUser.role === 'admin' && currentTab === 'analytics'" />
     </main>
   </div>
 </template>
@@ -25,12 +27,18 @@
 import Navbar from './components/Navbar.vue';
 import Login from './components/Login.vue';
 import Register from './components/Register.vue';
+import AdminDashboard from './components/AdminDashboard.vue';
+import AnalyticsChart from './components/AnalyticsChart.vue';
+
 export default {
   name: 'App',
   components: {
     Navbar,
     Login,
     Register,
+    AdminDashboard,
+    AnalyticsChart
+  },
   data() {
     return {
       currentUser: null,
@@ -39,6 +47,7 @@ export default {
       alertMessage: '',
       alertType: 'secondary',
       loading: false,
+      stats: {},
     };
   }
 }

@@ -9,13 +9,198 @@ createApp({
             loading: false,
 
             // Role-based sub-navigation
+            adminSubTab: 'all',
+            globalSearch: '',
+            searchDropdownOpen: false,
+
             alertMessage: '',
             alertType: 'secondary',
 
+            // Admin state
+            stats: {},
+            courses: [],
+            examinations: [],
+            examiners: [],
+            adminSlotsList: [],
+            adminStudents: [],
+            adminSlotExamFilter: null,
+
+            courseForm: { id: null, course_code: '', name: '', description: '', department: '', isActive: true },
+            examForm: {
+                id: null,
+                course_id: '',
+                name: '',
+                exam_type: 'Viva',
+                duration: 30,
+                max_marks: 100,
+                slot_creation_start: '',
+                slot_creation_end: '',
+                booking_start: '',
+                booking_end: '',
+                status: 'Draft',
+                instructions: '',
+                examiner_ids: []
+            },
+            currentExamRubrics: null,
+            rubricsList: [],
+            newRubric: { criterion_name: '', max_marks: '', weightage: 1.0, description: '' },
+            adminRescheduleSlotForm: { id: null, examination_name: '', examiner_name: '', date: '', start_time: '', end_time: '' },
+            examinerSubmitting: false,
+            examinerForm: { id: null, name: '', email: '', password: '', phone: '', department: '', is_active: true },
+            
+            selectedExaminerForSlots: null,
+            selectedExaminerSlotsList: [],
             loginForm: { email: '', password: '' },
             registerForm: { name: '', email: '', password: '', phone: '', department: '' }
         };
     },
+
+    computed: {
+        filteredAdminStudents() {
+            if (!this.globalSearch) return this.adminStudents;
+            const q = this.globalSearch.toLowerCase();
+            return this.adminStudents.filter(s =>
+                (s.name && s.name.toLowerCase().includes(q)) ||
+                (s.email && s.email.toLowerCase().includes(q)) ||
+                (s.department && s.department.toLowerCase().includes(q)) ||
+                (s.phone && s.phone.includes(q))
+            );
+        },
+        selectedCourseDepartment() {
+            if (!this.examForm.course_id) return '';
+            const c = this.courses.find(x => x.id === this.examForm.course_id);
+            return c ? (c.department || '') : '';
+        },
+        availableExaminersForExam() {
+            if (!this.examForm.course_id) return [];
+            const dept = (this.selectedCourseDepartment || '').trim().toUpperCase();
+            if (!dept) return this.examiners.filter(ex => ex.is_active);
+            return this.examiners.filter(ex => {
+                if (!ex.is_active || !ex.department) return false;
+                const exDept = ex.department.trim().toUpperCase();
+                return exDept === dept || exDept.includes(dept) || dept.includes(exDept);
+            });
+        },
+        activeExaminers() {
+            return this.examiners.filter(e => e.is_active);
+        },
+        rubricTotalMarks() {
+            return this.rubricsList.reduce((acc, r) => acc + (parseFloat(r.max_marks) || 0), 0);
+        },
+        filteredCourses() {
+            if (!this.globalSearch) return this.courses;
+            const q = this.globalSearch.toLowerCase();
+            return this.courses.filter(c => 
+                (c.course_code && c.course_code.toLowerCase().includes(q)) || 
+                (c.name && c.name.toLowerCase().includes(q)) ||
+                (c.department && c.department.toLowerCase().includes(q))
+            );
+        },
+        filteredExaminations() {
+            if (!this.globalSearch) return this.examinations;
+            const q = this.globalSearch.toLowerCase();
+            return this.examinations.filter(e => 
+                (e.name && e.name.toLowerCase().includes(q)) || 
+                (e.course_code && e.course_code.toLowerCase().includes(q)) || 
+                (e.exam_type && e.exam_type.toLowerCase().includes(q))
+            );
+        },
+        filteredExaminers() {
+            if (!this.globalSearch) return this.examiners;
+            const q = this.globalSearch.toLowerCase();
+            return this.examiners.filter(e => 
+                (e.name && e.name.toLowerCase().includes(q)) || 
+                (e.email && e.email.toLowerCase().includes(q)) || 
+                (e.department && e.department.toLowerCase().includes(q))
+            );
+        },
+        filteredAdminSlots() {
+            let list = this.adminSlotsList.filter(s => {
+                if (s.examination_status === 'Completed' || s.status === 'Completed') return false;
+                if (s.bookings && s.bookings.length > 0 && s.bookings.every(b => b.status === 'Completed')) return false;
+                return true;
+            });
+            if (this.adminSlotExamFilter) {
+                list = list.filter(s => s.examination_id === this.adminSlotExamFilter);
+            }
+            if (!this.globalSearch) return list;
+            const q = this.globalSearch.toLowerCase();
+            return list.filter(s => 
+                (s.examiner_name && s.examiner_name.toLowerCase().includes(q)) || 
+                (s.examination_name && s.examination_name.toLowerCase().includes(q)) ||
+                (s.course_code && s.course_code.toLowerCase().includes(q)) ||
+                (s.date && s.date.includes(q))
+            );
+        },
+        liveSearchResults() {
+            if (!this.globalSearch || !this.globalSearch.trim()) return [];
+            const q = this.globalSearch.trim().toLowerCase();
+            const results = [];
+
+            // Courses
+            if (this.courses && this.courses.length) {
+                for (const c of this.courses) {
+                    if ((c.course_code && c.course_code.toLowerCase().includes(q)) || 
+                        (c.name && c.name.toLowerCase().includes(q)) ||
+                        (c.department && c.department.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'Course',
+                            badgeClass: 'badge bg-info text-dark',
+                            title: `${c.course_code}: ${c.name}`,
+                            subtitle: `Department: ${c.department || 'N/A'}`,
+                            item: c,
+                            category: 'course'
+                        });
+                    }
+                }
+            }
+
+            // Examinations
+            const examList = (this.currentUser && this.currentUser.role === 'examiner') 
+                ? this.examinerAssignedExams 
+                : ((this.currentUser && this.currentUser.role === 'student') ? this.studentAvailableExams : this.examinations);
+            
+            if (examList && examList.length) {
+                for (const e of examList) {
+                    if ((e.name && e.name.toLowerCase().includes(q)) ||
+                        (e.course_code && e.course_code.toLowerCase().includes(q)) ||
+                        (e.course_name && e.course_name.toLowerCase().includes(q)) ||
+                        (e.exam_type && e.exam_type.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'Examination',
+                            badgeClass: 'badge bg-primary',
+                            title: `${e.name} (${e.course_code || 'Exam'})`,
+                            subtitle: `Type: ${e.exam_type || 'Viva'} | Max Marks: ${e.max_marks || 100}`,
+                            item: e,
+                            category: 'exam'
+                        });
+                    }
+                }
+            }
+
+            // Examiners
+            if (this.examiners && this.examiners.length) {
+                for (const ex of this.examiners) {
+                    if ((ex.name && ex.name.toLowerCase().includes(q)) ||
+                        (ex.email && ex.email.toLowerCase().includes(q)) ||
+                        (ex.department && ex.department.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'Examiner',
+                            badgeClass: 'badge bg-secondary',
+                            title: `${ex.name}`,
+                            subtitle: `Email: ${ex.email} | Dept: ${ex.department || 'N/A'} | Status: ${ex.is_active ? 'Active' : 'Inactive'}`,
+                            item: ex,
+                            category: 'examiner'
+                        });
+                    }
+                }
+            }
+
+
+            return results.slice(0, 15);
+        },
+    },
+
     mounted() {
         if (this.authToken) {
             this.checkSession();
@@ -23,6 +208,84 @@ createApp({
     },
 
     methods: {
+        async fetchAdminStudents() {
+            try {
+                const res = await this.apiFetch('/api/admin/students');
+                this.adminStudents = res.students || [];
+            } catch (e) {}
+        },
+        openAdminRescheduleSlotModal(slot) {
+            this.adminRescheduleSlotForm = {
+                id: slot.id,
+                examination_name: slot.examination_name || '',
+                examiner_name: slot.examiner_name || '',
+                date: slot.date || '',
+                start_time: slot.start_time || '',
+                end_time: slot.end_time || ''
+            };
+            this.getModal('adminSlotRescheduleModal')?.show();
+        },
+
+        async submitAdminRescheduleSlot() {
+            try {
+                if (!this.adminRescheduleSlotForm.date || !this.adminRescheduleSlotForm.start_time || !this.adminRescheduleSlotForm.end_time) {
+                    this.showAlert('Please fill in slot date, start time, and end time.', 'danger');
+                    return;
+                }
+                await this.apiFetch(`/api/admin/slots/${this.adminRescheduleSlotForm.id}/reschedule`, {
+                    method: 'POST',
+                    body: {
+                        date: this.adminRescheduleSlotForm.date,
+                        start_time: this.adminRescheduleSlotForm.start_time,
+                        end_time: this.adminRescheduleSlotForm.end_time
+                    }
+                });
+                this.showAlert('Examination slot rescheduled successfully.', 'success');
+                this.getModal('adminSlotRescheduleModal')?.hide();
+                await this.fetchAdminSlots();
+                await this.fetchAdminBookings();
+            } catch (e) {
+                this.showAlert(e.message || 'Failed to reschedule slot.', 'danger');
+            }
+        },
+        selectSearchResult(res) {
+            this.searchDropdownOpen = false;
+            if (!this.currentUser) return;
+            if (this.currentUser.role === 'admin') {
+                if (res.category === 'course') {
+                    this.adminSubTab = 'courses';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('courses-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                } else if (res.category === 'exam') {
+                    this.adminSubTab = 'examinations';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('examinations-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                } else if (res.category === 'examiner') {
+                    this.adminSubTab = 'examiners';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('examiners-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                } else if (res.category === 'admin_booking') {
+                    this.adminSubTab = 'bookings';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('bookings-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                }
+            }
+        },
+
+        closeSearchDropdownWithDelay() {
+            setTimeout(() => {
+                this.searchDropdownOpen = false;
+            }, 250);
+        },
+
         showAlert(msg, type = 'success') {
             this.alertMessage = msg;
             this.alertType = type;
@@ -142,7 +405,348 @@ createApp({
 
         loadRoleData() {
             if (!this.currentUser) return;
+            if (this.currentUser.role === 'admin') {
+                this.adminSubTab = 'all';
+                this.fetchAdminStats();
+                this.fetchAdminStudents();
+                this.fetchCourses();
+                this.fetchExaminations();
+                this.fetchExaminers();
+                this.fetchAdminBookings();
+                this.fetchAdminSlots();
+                this.fetchAdminHistory();
+                this.renderCharts();
+            }
         },
 
+        // --- Admin Functions ---
+        async fetchAdminStats() {
+            try {
+                const res = await this.apiFetch('/api/admin/stats');
+                this.stats = res;
+            } catch (e) {}
+        },
+
+        async fetchCourses() {
+            try {
+                const res = await this.apiFetch('/api/courses');
+                this.courses = res.courses || [];
+            } catch (e) {}
+        },
+
+        async fetchExaminations() {
+            try {
+                const res = await this.apiFetch('/api/examinations');
+                this.examinations = res.examinations || [];
+            } catch (e) {}
+        },
+
+        async fetchExaminers() {
+            try {
+                const res = await this.apiFetch('/api/examiners');
+                this.examiners = res.examiners || [];
+            } catch (e) {}
+        },
+
+        async fetchAdminSlots() {
+            try {
+                let url = '/api/admin/slots';
+                if (this.adminSlotExamFilter) url += `?exam_id=${this.adminSlotExamFilter}`;
+                const res = await this.apiFetch(url);
+                this.adminSlotsList = res.slots || [];
+            } catch (e) {}
+        },
+
+        openCourseModal(c = null) {
+            if (c) {
+                this.courseForm = { 
+                    id: c.id, 
+                    course_code: c.course_code, 
+                    name: c.name, 
+                    description: c.description, 
+                    department: c.department || '', 
+                    isActive: c.status === 'active' 
+                };
+            } else {
+                this.courseForm = { id: null, course_code: '', name: '', description: '', department: '', isActive: true };
+            }
+            this.getModal('courseModal')?.show();
+        },
+
+        async saveCourse() {
+            const payload = {
+                course_code: this.courseForm.course_code,
+                name: this.courseForm.name,
+                description: this.courseForm.description,
+                department: this.courseForm.department,
+                status: this.courseForm.isActive ? 'active' : 'inactive'
+            };
+            try {
+                if (this.courseForm.id) {
+                    await this.apiFetch(`/api/courses/${this.courseForm.id}`, { method: 'PUT', body: payload });
+                    this.showAlert('Course updated successfully.');
+                } else {
+                    await this.apiFetch('/api/courses', { method: 'POST', body: payload });
+                    this.showAlert('Course created successfully.');
+                }
+                this.getModal('courseModal')?.hide();
+                await this.fetchCourses();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async deleteCourse(id) {
+            if (!confirm('Are you sure you want to delete this course? All associated exams will also be removed.')) return;
+            try {
+                await this.apiFetch(`/api/courses/${id}`, { method: 'DELETE' });
+                this.showAlert('Course deleted.');
+                await this.fetchCourses();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        openExamModal(e = null) {
+            if (e) {
+                this.examForm = {
+                    id: e.id,
+                    course_id: e.course_id,
+                    name: e.name,
+                    exam_type: e.exam_type,
+                    duration: e.duration,
+                    max_marks: e.max_marks,
+                    slot_creation_start: e.slot_creation_start || '',
+                    slot_creation_end: e.slot_creation_end || '',
+                    booking_start: e.booking_start || '',
+                    booking_end: e.booking_end || '',
+                    status: e.status,
+                    instructions: e.instructions || '',
+                    examiner_ids: e.assigned_examiners ? e.assigned_examiners.map(x => x.id) : []
+                };
+            } else {
+                this.examForm = {
+                    id: null,
+                    course_id: this.courses.length ? this.courses[0].id : '',
+                    name: '',
+                    exam_type: 'Viva',
+                    duration: 30,
+                    max_marks: 100,
+                    slot_creation_start: '',
+                    slot_creation_end: '',
+                    booking_start: '',
+                    booking_end: '',
+                    status: 'Draft',
+                    instructions: '',
+                    examiner_ids: []
+                };
+            }
+            this.getModal('examModal')?.show();
+        },
+
+        async saveExam() {
+            try {
+                if (this.examForm.id) {
+                    await this.apiFetch(`/api/examinations/${this.examForm.id}`, { method: 'PUT', body: this.examForm });
+                    this.showAlert('Examination updated successfully.');
+                } else {
+                    await this.apiFetch('/api/examinations', { method: 'POST', body: this.examForm });
+                    this.showAlert('Examination created successfully.');
+                }
+                this.getModal('examModal')?.hide();
+                await this.fetchExaminations();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async deleteExam(id) {
+            if (!confirm('Are you sure you want to delete this examination?')) return;
+            try {
+                await this.apiFetch(`/api/examinations/${id}`, { method: 'DELETE' });
+                this.showAlert('Examination removed.');
+                await this.fetchExaminations();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async setExamStatus(examId, status) {
+            if (!confirm(`Are you sure you want to change examination status to '${status}'?`)) return;
+            try {
+                const res = await this.apiFetch(`/api/examinations/${examId}/status`, {
+                    method: 'POST',
+                    body: { status }
+                });
+                this.showAlert(res.message || `Status updated to ${status}.`);
+                await this.fetchExaminations();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async openRubricsModal(e) {
+            this.currentExamRubrics = e;
+            this.newRubric = { criterion_name: '', max_marks: '', weightage: 1.0, description: '' };
+            await this.loadRubrics(e.id);
+            this.getModal('rubricsModal')?.show();
+        },
+
+        async loadRubrics(examId) {
+            try {
+                const res = await this.apiFetch(`/api/examinations/${examId}/rubrics`);
+                this.rubricsList = res.rubrics || [];
+            } catch (e) {}
+        },
+
+        async addRubricCriterion() {
+            if (!this.currentExamRubrics) return;
+            try {
+                await this.apiFetch(`/api/examinations/${this.currentExamRubrics.id}/rubrics`, {
+                    method: 'POST',
+                    body: this.newRubric
+                });
+                this.showAlert('Rubric criterion added successfully.');
+                this.newRubric = { criterion_name: '', max_marks: '', weightage: 1.0, description: '' };
+                await this.loadRubrics(this.currentExamRubrics.id);
+                await this.fetchExaminations();
+            } catch (e) {}
+        },
+
+        async deleteRubric(rubricId) {
+            if (!confirm('Are you sure you want to delete this rubric criterion?')) return;
+            try {
+                await this.apiFetch(`/api/rubrics/${rubricId}`, { method: 'DELETE' });
+                this.showAlert('Rubric criterion deleted.');
+                await this.loadRubrics(this.currentExamRubrics.id);
+                await this.fetchExaminations();
+            } catch (e) {}
+        },
+
+        openExaminerModal(ex = null) {
+            if (ex) {
+                this.examinerForm = {
+                    id: ex.id,
+                    name: ex.name,
+                    email: ex.email,
+                    password: '',
+                    phone: ex.phone || ex.examiner_profile?.contact_details || '',
+                    department: ex.department || '',
+                    is_active: ex.is_active
+                };
+            } else {
+                this.examinerForm = { id: null, name: '', email: '', password: 'examiner123', phone: '', department: '', is_active: true };
+            }
+            this.getModal('examinerModal')?.show();
+        },
+
+        async saveExaminer() {
+            if (this.examinerSubmitting) return;
+            this.examinerSubmitting = true;
+            try {
+                if (this.examinerForm.id) {
+                    await this.apiFetch(`/api/examiners/${this.examinerForm.id}`, { method: 'PUT', body: this.examinerForm });
+                    this.showAlert('Examiner details updated.');
+                } else {
+                    await this.apiFetch('/api/examiners', { method: 'POST', body: this.examinerForm });
+                    this.showAlert('New examiner created and credentials sent.');
+                }
+                this.getModal('examinerModal')?.hide();
+                this.globalSearch = '';
+                await this.fetchExaminers();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {
+            } finally {
+                this.examinerSubmitting = false;
+            }
+        },
+
+        async toggleExaminerStatus(id) {
+            try {
+                const res = await this.apiFetch(`/api/examiners/${id}/toggle-status`, { method: 'POST' });
+                this.showAlert(res.message || 'Examiner status updated.');
+                this.globalSearch = '';
+                await this.fetchExaminers();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async deactivateExaminer(id) {
+            if (!confirm('Deactivate this examiner account?')) return;
+            try {
+                await this.apiFetch(`/api/examiners/${id}`, { method: 'DELETE' });
+                this.showAlert('Examiner deactivated.');
+                this.globalSearch = '';
+                await this.fetchExaminers();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        viewExaminerSlots(ex) {
+            this.selectedExaminerForSlots = ex;
+            this.selectedExaminerSlotsList = this.adminSlotsList.filter(s => s.examiner_id === ex.id);
+            this.getModal('examinerSlotsModal')?.show();
+        },
+        renderCharts() {
+            this.$nextTick(() => {
+                if (typeof Chart === 'undefined') return;
+
+                const ctx1 = document.getElementById('examCapacityChart');
+                if (ctx1 && this.stats) {
+                    const existingChart1 = Chart.getChart(ctx1);
+                    if (existingChart1) existingChart1.destroy();
+
+                    new Chart(ctx1, {
+                        type: 'bar',
+                        data: {
+                            labels: ['Courses', 'Examinations', 'Slots', 'Bookings'],
+                            datasets: [{
+                                label: 'System Overview Count',
+                                data: [
+                                    this.stats.courses_count || 0,
+                                    this.stats.examinations_count || 0,
+                                    this.stats.slots_count || 0,
+                                    this.stats.bookings_count || 0
+                                ],
+                                backgroundColor: ['#198754', '#212529', '#ffc107', '#0dcaf0']
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            plugins: { legend: { display: false } },
+                            scales: { y: { beginAtZero: true } }
+                        }
+                    });
+                }
+
+                const ctx2 = document.getElementById('resultsDistributionChart');
+                if (ctx2 && this.stats) {
+                    const existingChart2 = Chart.getChart(ctx2);
+                    if (existingChart2) existingChart2.destroy();
+
+                    new Chart(ctx2, {
+                        type: 'doughnut',
+                        data: {
+                            labels: ['Completed Bookings', 'Pending Bookings'],
+                            datasets: [{
+                                data: [
+                                    this.stats.completed_bookings_count || 0,
+                                    Math.max(0, (this.stats.bookings_count || 0) - (this.stats.completed_bookings_count || 0))
+                                ],
+                                backgroundColor: ['#198754', '#dee2e6']
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false
+                        }
+                    });
+                }
+            });
+        }
     }
 }).mount('#app');

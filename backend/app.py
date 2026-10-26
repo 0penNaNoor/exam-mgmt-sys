@@ -11,6 +11,7 @@ from models import (
 from auth import (
     generate_auth_token, get_current_user, login_required, roles_required
 )
+from email_service import send_examiner_credentials
 def create_app(config_class=DevelopmentConfig):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(base_dir) if os.path.exists(os.path.join(os.path.dirname(base_dir), 'frontend')) else base_dir
@@ -126,6 +127,426 @@ def create_app(config_class=DevelopmentConfig):
     @app.route('/api/auth/logout', methods=['POST'])
     def logout():
         return jsonify({'message': 'Logged out successfully.'}), 200
+
+    @app.route('/api/admin/stats', methods=['GET'])
+    @roles_required('admin')
+    def admin_stats():
+        active_examiners = User.query.filter_by(role='examiner', is_active=True).count()
+        total_examiners = User.query.filter_by(role='examiner').count()
+        stats = {
+            'courses_count': Course.query.count(),
+            'examinations_count': Examination.query.count(),
+            'students_count': User.query.filter_by(role='student').count(),
+            'examiners_count': active_examiners,
+            'active_examiners_count': active_examiners,
+            'total_examiners_count': total_examiners,
+            'slots_count': ExaminationSlot.query.count(),
+            'bookings_count': Booking.query.count(),
+            'completed_bookings_count': Booking.query.filter_by(status='Completed').count(),
+            'evaluations_count': Evaluation.query.count()
+        }
+        return jsonify(stats), 200
+
+    @app.route('/api/courses', methods=['GET'])
+    @login_required
+    def get_courses():
+        courses = Course.query.order_by(Course.course_code).all()
+        return jsonify({'courses': [c.to_dict() for c in courses]}), 200
+
+    @app.route('/api/courses', methods=['POST'])
+    @roles_required('admin')
+    def create_course():
+        data = request.get_json() or {}
+        code = data.get('course_code', '').strip().upper()
+        name = data.get('name', '').strip()
+        description = data.get('description', '').strip()
+        department = data.get('department', '').strip()
+        status = data.get('status', 'active')
+
+        if not code or not name:
+            return jsonify({'error': 'Course code and name are required.'}), 400
+
+        if Course.query.filter_by(course_code=code).first():
+            return jsonify({'error': 'A course with this code already exists.'}), 409
+
+        course = Course(
+            course_code=code,
+            name=name,
+            description=description,
+            department=department,
+            status=status
+        )
+        db.session.add(course)
+        db.session.commit()
+        return jsonify({'message': 'Course created successfully.', 'course': course.to_dict()}), 201
+
+    @app.route('/api/courses/<int:course_id>', methods=['PUT'])
+    @roles_required('admin')
+    def update_course(course_id):
+        course = Course.query.get_or_404(course_id)
+        data = request.get_json() or {}
+        code = data.get('course_code', '').strip().upper()
+        name = data.get('name', '').strip()
+
+        if code and code != course.course_code:
+            if Course.query.filter_by(course_code=code).first():
+                return jsonify({'error': 'Another course already uses this code.'}), 409
+            course.course_code = code
+
+        if name:
+            course.name = name
+        if 'description' in data:
+            course.description = data.get('description', '')
+        if 'department' in data:
+            course.department = data.get('department', '').strip()
+        if 'status' in data:
+            course.status = data.get('status', 'active')
+
+        db.session.commit()
+        return jsonify({'message': 'Course updated successfully.', 'course': course.to_dict()}), 200
+
+    @app.route('/api/courses/<int:course_id>', methods=['DELETE'])
+    @roles_required('admin')
+    def delete_course(course_id):
+        course = Course.query.get_or_404(course_id)
+        db.session.delete(course)
+        db.session.commit()
+        return jsonify({'message': 'Course deleted successfully.'}), 200
+
+    @app.route('/api/examiners', methods=['GET'])
+    @roles_required('admin')
+    def get_examiners():
+        examiners = User.query.filter_by(role='examiner').order_by(User.name).all()
+        return jsonify({'examiners': [e.to_dict() for e in examiners]}), 200
+
+    @app.route('/api/examiners', methods=['POST'])
+    @roles_required('admin')
+    def create_examiner():
+        data = request.get_json() or {}
+        email = data.get('email', '').strip().lower()
+        name = data.get('name', '').strip()
+        password = data.get('password', '').strip()
+        if not password:
+            return jsonify({'error': 'Password is required for examiner.'}), 400
+        department = data.get('department', '').strip()
+        phone = data.get('phone', '').strip()
+        qualifications = data.get('qualifications', '').strip()
+        contact_details = data.get('contact_details', '').strip() or phone
+
+        if not email or not name:
+            return jsonify({'error': 'Examiner email and name are required.'}), 400
+
+        if User.query.filter_by(email=email).first():
+            return jsonify({'error': 'A user with this email already exists.'}), 409
+
+        examiner = User(
+            name=name,
+            email=email,
+            role='examiner',
+            department=department,
+            phone=phone,
+            is_active=True
+        )
+        examiner.set_password(password)
+        db.session.add(examiner)
+        db.session.flush()
+
+        profile = ExaminerProfile(
+            user_id=examiner.id,
+            department=department,
+            qualifications=qualifications,
+            contact_details=contact_details
+        )
+        db.session.add(profile)
+        db.session.commit()
+
+        send_examiner_credentials(name, email, password)
+
+        return jsonify({'message': 'Examiner created and credentials sent.', 'examiner': examiner.to_dict()}), 201
+
+    @app.route('/api/examiners/<int:examiner_id>', methods=['PUT'])
+    @roles_required('admin')
+    def update_examiner(examiner_id):
+        examiner = User.query.get_or_404(examiner_id)
+        if examiner.role != 'examiner':
+            return jsonify({'error': 'User is not an examiner.'}), 400
+
+        data = request.get_json() or {}
+        if 'name' in data and data['name'].strip():
+            examiner.name = data['name'].strip()
+        if 'phone' in data:
+            examiner.phone = data['phone'].strip()
+        if 'department' in data:
+            examiner.department = data['department'].strip()
+        if 'is_active' in data:
+            examiner.is_active = bool(data['is_active'])
+
+        if not examiner.examiner_profile:
+            examiner.examiner_profile = ExaminerProfile(user_id=examiner.id)
+
+        if 'qualifications' in data:
+            examiner.examiner_profile.qualifications = data['qualifications']
+        if 'contact_details' in data:
+            examiner.examiner_profile.contact_details = data['contact_details']
+
+        db.session.commit()
+        return jsonify({'message': 'Examiner updated successfully.', 'examiner': examiner.to_dict()}), 200
+
+    @app.route('/api/examiners/<int:examiner_id>/status', methods=['POST'])
+    @app.route('/api/examiners/<int:examiner_id>/toggle-status', methods=['POST'])
+    @roles_required('admin')
+    def toggle_examiner_status(examiner_id):
+        examiner = User.query.get_or_404(examiner_id)
+        if examiner.role != 'examiner':
+            return jsonify({'error': 'User is not an examiner.'}), 400
+
+        examiner.is_active = not examiner.is_active
+        db.session.commit()
+        return jsonify({
+            'message': f"Examiner {'activated' if examiner.is_active else 'deactivated'} successfully.",
+            'examiner': examiner.to_dict()
+        }), 200
+
+    @app.route('/api/examiners/<int:examiner_id>', methods=['DELETE'])
+    @roles_required('admin')
+    def delete_examiner(examiner_id):
+        examiner = User.query.get_or_404(examiner_id)
+        if examiner.role != 'examiner':
+            return jsonify({'error': 'User is not an examiner.'}), 400
+
+        examiner.is_active = False
+        db.session.commit()
+        return jsonify({'message': 'Examiner deactivated successfully.', 'examiner': examiner.to_dict()}), 200
+
+    @app.route('/api/examinations', methods=['GET'])
+    @login_required
+    def get_examinations():
+        exams = Examination.query.order_by(Examination.created_at.desc()).all()
+        result = [e.to_dict(include_details=True) for e in exams]
+        return jsonify({'examinations': result, 'from_cache': False}), 200
+
+    @app.route('/api/examinations/<int:exam_id>', methods=['GET'])
+    @login_required
+    def get_examination(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        result = exam.to_dict(include_details=True)
+        return jsonify({'examination': result, 'from_cache': False}), 200
+
+    @app.route('/api/examinations', methods=['POST'])
+    @roles_required('admin')
+    def create_examination():
+        data = request.get_json() or {}
+        course_id = data.get('course_id')
+        name = data.get('name', '').strip()
+        exam_type = data.get('exam_type', 'Viva')
+        duration = int(data.get('duration', 30))
+        max_marks = float(data.get('max_marks', 100.0))
+        status = data.get('status', 'Draft')
+        instructions = data.get('instructions', '').strip()
+
+        if not course_id or not name:
+            return jsonify({'error': 'Course and Examination name are required.'}), 400
+
+        def parse_date(date_str):
+            if not date_str:
+                return None
+            return datetime.strptime(date_str, '%Y-%m-%d').date()
+
+        exam = Examination(
+            course_id=course_id,
+            name=name,
+            exam_type=exam_type,
+            duration=duration,
+            max_marks=max_marks,
+            status=status,
+            instructions=instructions,
+            slot_creation_start=parse_date(data.get('slot_creation_start')),
+            slot_creation_end=parse_date(data.get('slot_creation_end')),
+            booking_start=parse_date(data.get('booking_start')),
+            booking_end=parse_date(data.get('booking_end'))
+        )
+
+        examiner_ids = data.get('examiner_ids', [])
+        if examiner_ids:
+            assigned = User.query.filter(User.id.in_(examiner_ids), User.role == 'examiner').all()
+            # Enforce same-department faculty assignment
+            if exam.course and exam.course.department:
+                c_dept = exam.course.department.strip().lower()
+                assigned = [ex for ex in assigned if ex.department and (ex.department.strip().lower() == c_dept or ex.department.strip().lower() in c_dept or c_dept in ex.department.strip().lower())]
+            exam.assigned_examiners = assigned
+
+        db.session.add(exam)
+        db.session.commit()
+
+        return jsonify({'message': 'Examination created successfully.', 'examination': exam.to_dict(include_details=True)}), 201
+
+    @app.route('/api/examinations/<int:exam_id>', methods=['PUT'])
+    @roles_required('admin')
+    def update_examination(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        data = request.get_json() or {}
+
+        def parse_date(date_str):
+            if not date_str:
+                return None
+            return datetime.strptime(date_str, '%Y-%m-%d').date()
+
+        if 'name' in data and data['name'].strip():
+            exam.name = data['name'].strip()
+        if 'course_id' in data:
+            exam.course_id = data['course_id']
+        if 'exam_type' in data:
+            exam.exam_type = data['exam_type']
+        if 'duration' in data:
+            exam.duration = int(data['duration'])
+        if 'max_marks' in data:
+            exam.max_marks = float(data['max_marks'])
+        if 'status' in data:
+            exam.status = data['status']
+        if 'instructions' in data:
+            exam.instructions = data['instructions']
+        if 'slot_creation_start' in data:
+            exam.slot_creation_start = parse_date(data['slot_creation_start'])
+        if 'slot_creation_end' in data:
+            exam.slot_creation_end = parse_date(data['slot_creation_end'])
+        if 'booking_start' in data:
+            exam.booking_start = parse_date(data['booking_start'])
+        if 'booking_end' in data:
+            exam.booking_end = parse_date(data['booking_end'])
+
+        if 'examiner_ids' in data:
+            examiner_ids = data['examiner_ids']
+            assigned = User.query.filter(User.id.in_(examiner_ids), User.role == 'examiner').all()
+            # Enforce same-department faculty assignment
+            if exam.course and exam.course.department:
+                c_dept = exam.course.department.strip().lower()
+                assigned = [ex for ex in assigned if ex.department and (ex.department.strip().lower() == c_dept or ex.department.strip().lower() in c_dept or c_dept in ex.department.strip().lower())]
+            exam.assigned_examiners = assigned
+
+        db.session.commit()
+        return jsonify({'message': 'Examination updated successfully.', 'examination': exam.to_dict(include_details=True)}), 200
+
+    @app.route('/api/examinations/<int:exam_id>', methods=['DELETE'])
+    @roles_required('admin')
+    def delete_examination(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        db.session.delete(exam)
+        db.session.commit()
+        return jsonify({'message': 'Examination deleted successfully.'}), 200
+
+    @app.route('/api/examinations/<int:exam_id>/status', methods=['POST'])
+    @roles_required('admin')
+    def update_examination_status(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        data = request.get_json() or {}
+        new_status = data.get('status')
+        valid_statuses = ['Draft', 'Slot Creation', 'Booking Open', 'Closed', 'Completed']
+        if new_status not in valid_statuses:
+            return jsonify({'error': f'Invalid status. Must be one of {valid_statuses}'}), 400
+
+        exam.status = new_status
+        db.session.commit()
+        return jsonify({'message': f'Examination status updated to {new_status}.', 'examination': exam.to_dict()}), 200
+
+    @app.route('/api/examinations/<int:exam_id>/rubrics', methods=['GET'])
+    @login_required
+    def get_rubrics(exam_id):
+        rubrics = ExaminationRubric.query.filter_by(examination_id=exam_id).all()
+        result = [r.to_dict() for r in rubrics]
+        return jsonify({'rubrics': result, 'from_cache': False}), 200
+
+    @app.route('/api/examinations/<int:exam_id>/rubrics', methods=['POST'])
+    @roles_required('admin')
+    def add_rubric(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        data = request.get_json() or {}
+        criterion_name = data.get('criterion_name', '').strip()
+        max_marks = float(data.get('max_marks', 0))
+        weightage = float(data.get('weightage', 1.0))
+        description = data.get('description', '').strip()
+
+        if not criterion_name or max_marks <= 0:
+            return jsonify({'error': 'Criterion name and positive max marks are required.'}), 400
+
+        rubric = ExaminationRubric(
+            examination_id=exam.id,
+            criterion_name=criterion_name,
+            max_marks=max_marks,
+            weightage=weightage,
+            description=description
+        )
+        db.session.add(rubric)
+        db.session.commit()
+
+        return jsonify({'message': 'Rubric criterion added successfully.', 'rubric': rubric.to_dict()}), 201
+
+    @app.route('/api/rubrics/<int:rubric_id>', methods=['PUT'])
+    @roles_required('admin')
+    def update_rubric(rubric_id):
+        rubric = ExaminationRubric.query.get_or_404(rubric_id)
+        data = request.get_json() or {}
+
+        if 'criterion_name' in data and data['criterion_name'].strip():
+            rubric.criterion_name = data['criterion_name'].strip()
+        if 'max_marks' in data:
+            rubric.max_marks = float(data['max_marks'])
+        if 'weightage' in data:
+            rubric.weightage = float(data['weightage'])
+        if 'description' in data:
+            rubric.description = data['description']
+
+        db.session.commit()
+        return jsonify({'message': 'Rubric updated successfully.', 'rubric': rubric.to_dict()}), 200
+
+    @app.route('/api/rubrics/<int:rubric_id>', methods=['DELETE'])
+    @roles_required('admin')
+    def delete_rubric(rubric_id):
+        rubric = ExaminationRubric.query.get_or_404(rubric_id)
+        exam_id = rubric.examination_id
+        db.session.delete(rubric)
+        db.session.commit()
+        return jsonify({'message': 'Rubric criterion deleted.'}), 200
+
+    @app.route('/api/admin/slots', methods=['GET'])
+    @roles_required('admin')
+    def admin_slots():
+        exam_id = request.args.get('exam_id', type=int)
+        query = ExaminationSlot.query
+        if exam_id:
+            query = query.filter_by(examination_id=exam_id)
+        slots = query.order_by(ExaminationSlot.date.desc(), ExaminationSlot.start_time).all()
+        return jsonify({'slots': [s.to_dict() for s in slots]}), 200
+
+    
+    @app.route('/api/admin/slots/<int:slot_id>/reschedule', methods=['POST', 'PUT'])
+    @roles_required('admin')
+    def admin_reschedule_slot(slot_id):
+        slot = ExaminationSlot.query.get_or_404(slot_id)
+        if (slot.examination and slot.examination.status == 'Completed') or slot.status == 'Completed':
+            return jsonify({'error': 'Cannot reschedule a completed examination slot.'}), 400
+        data = request.get_json() or {}
+        new_date_str = data.get('date', '').strip()
+        new_start_time = data.get('start_time', '').strip()
+        new_end_time = data.get('end_time', '').strip()
+
+        if new_date_str:
+            try:
+                slot.date = datetime.strptime(new_date_str, '%Y-%m-%d').date()
+            except ValueError:
+                return jsonify({'error': 'Invalid date format. Expected YYYY-MM-DD.'}), 400
+        if new_start_time:
+            slot.start_time = new_start_time
+        if new_end_time:
+            slot.end_time = new_end_time
+
+        db.session.commit()
+        return jsonify({'message': 'Slot date and time rescheduled successfully.', 'slot': slot.to_dict()}), 200
+
+    @app.route('/api/admin/students', methods=['GET'])
+    @roles_required('admin')
+    def admin_students():
+        students = User.query.filter_by(role='student').order_by(User.name).all()
+        return jsonify({'students': [s.to_dict() for s in students]}), 200
 
     return app
 
