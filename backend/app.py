@@ -548,6 +548,229 @@ def create_app(config_class=DevelopmentConfig):
         students = User.query.filter_by(role='student').order_by(User.name).all()
         return jsonify({'students': [s.to_dict() for s in students]}), 200
 
+    @app.route('/api/examiner/dashboard', methods=['GET'])
+    @roles_required('examiner')
+    def examiner_dashboard():
+        user = g.current_user
+
+        assigned_exams = user.assigned_examinations
+
+        slots = ExaminationSlot.query.filter_by(examiner_id=user.id).all()
+
+        slot_ids = [s.id for s in slots]
+        bookings = Booking.query.filter(Booking.slot_id.in_(slot_ids)).all() if slot_ids else []
+        booked_students_count = len([b for b in bookings if b.status == 'Booked'])
+
+        pending_evaluations = len([b for b in bookings if b.status == 'Booked' and not b.evaluation])
+
+        return jsonify({
+            'assigned_exams_count': len(assigned_exams),
+            'slots_count': len(slots),
+            'booked_students_count': booked_students_count,
+            'pending_evaluations_count': pending_evaluations
+        }), 200
+
+    @app.route('/api/examiner/assigned-exams', methods=['GET'])
+    @roles_required('examiner')
+    def examiner_assigned_exams():
+        user = g.current_user
+        exams = user.assigned_examinations
+        return jsonify({'examinations': [e.to_dict(include_details=True) for e in exams]}), 200
+
+    @app.route('/api/examiner/slots', methods=['GET'])
+    @roles_required('examiner')
+    def examiner_slots():
+        user = g.current_user
+        slots = ExaminationSlot.query.filter_by(examiner_id=user.id).order_by(ExaminationSlot.date.desc()).all()
+        return jsonify({'slots': [s.to_dict() for s in slots]}), 200
+
+    @app.route('/api/examiner/slots', methods=['POST'])
+    @roles_required('examiner')
+    def create_slot():
+        user = g.current_user
+        data = request.get_json() or {}
+        examination_id = data.get('examination_id')
+        date_str = data.get('date', '').strip()
+        start_time = data.get('start_time', '').strip()
+        end_time = data.get('end_time', '').strip()
+        capacity = int(data.get('capacity', 1))
+        meeting_link = data.get('meeting_link', '').strip()
+
+        if not examination_id or not date_str or not start_time or not end_time:
+            return jsonify({'error': 'Examination, Date, Start time, and End time are required.'}), 400
+
+        exam = Examination.query.get_or_404(examination_id)
+
+        if not exam.is_slot_creation_open():
+            return jsonify({
+                'error': f'Slot creation is closed for {exam.name}. Allowed creation window: {exam.slot_creation_start} to {exam.slot_creation_end}.'
+            }), 400
+
+        try:
+            slot_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'error': 'Invalid date format. Use YYYY-MM-DD.'}), 400
+
+        slot = ExaminationSlot(
+            examination_id=exam.id,
+            examiner_id=user.id,
+            date=slot_date,
+            start_time=start_time,
+            end_time=end_time,
+            capacity=capacity,
+            available_seats=capacity,
+            status='Available',
+            meeting_link=meeting_link
+        )
+        db.session.add(slot)
+        db.session.commit()
+
+        return jsonify({'message': 'Slot created successfully.', 'slot': slot.to_dict()}), 201
+
+    @app.route('/api/examiner/slots/<int:slot_id>', methods=['PUT'])
+    @roles_required('examiner')
+    def update_slot(slot_id):
+        user = g.current_user
+        slot = ExaminationSlot.query.get_or_404(slot_id)
+
+        if slot.examiner_id != user.id:
+            return jsonify({'error': 'Unauthorized to edit this slot.'}), 403
+
+        active_bookings = Booking.query.filter_by(slot_id=slot.id, status='Booked').count()
+        if active_bookings > 0:
+            return jsonify({'error': 'Cannot edit slot because students have already booked it.'}), 400
+
+        data = request.get_json() or {}
+        if 'date' in data and data['date']:
+            slot.date = datetime.strptime(data['date'], '%Y-%m-%d').date()
+        if 'start_time' in data:
+            slot.start_time = data['start_time']
+        if 'end_time' in data:
+            slot.end_time = data['end_time']
+        if 'capacity' in data:
+            slot.capacity = int(data['capacity'])
+            slot.available_seats = slot.capacity - active_bookings
+            slot.update_status()
+        if 'meeting_link' in data:
+            slot.meeting_link = data['meeting_link']
+
+        db.session.commit()
+        return jsonify({'message': 'Slot updated successfully.', 'slot': slot.to_dict()}), 200
+
+    @app.route('/api/examiner/slots/<int:slot_id>', methods=['DELETE'])
+    @roles_required('examiner')
+    def delete_slot(slot_id):
+        user = g.current_user
+        slot = ExaminationSlot.query.get_or_404(slot_id)
+
+        if slot.examiner_id != user.id:
+            return jsonify({'error': 'Unauthorized to delete this slot.'}), 403
+
+        active_bookings = Booking.query.filter_by(slot_id=slot.id, status='Booked').count()
+        if active_bookings > 0:
+            return jsonify({'error': 'Cannot delete slot with active student bookings.'}), 400
+
+        exam_id = slot.examination_id
+        db.session.delete(slot)
+        db.session.commit()
+        return jsonify({'message': 'Slot removed successfully.'}), 200
+
+    @app.route('/api/examiner/bookings', methods=['GET'])
+    @roles_required('examiner')
+    def examiner_bookings():
+        user = g.current_user
+
+        bookings = (
+            Booking.query
+            .join(ExaminationSlot)
+            .filter(
+                ExaminationSlot.examiner_id == user.id,
+                Booking.status != 'Cancelled'
+            )
+            .order_by(ExaminationSlot.date.asc(), ExaminationSlot.start_time.asc())
+            .all()
+        )
+        return jsonify({'bookings': [b.to_dict() for b in bookings]}), 200
+
+    @app.route('/api/examiner/evaluation/<int:booking_id>', methods=['GET'])
+    @roles_required('examiner')
+    def get_evaluation(booking_id):
+        user = g.current_user
+        booking = Booking.query.get_or_404(booking_id)
+
+        if booking.slot.examiner_id != user.id:
+            return jsonify({'error': 'Unauthorized: This student is not booked into your slot.'}), 403
+
+        rubrics = ExaminationRubric.query.filter_by(examination_id=booking.slot.examination_id).all()
+        eval_data = booking.evaluation.to_dict() if booking.evaluation else None
+
+        return jsonify({
+            'booking': booking.to_dict(),
+            'rubrics': [r.to_dict() for r in rubrics],
+            'evaluation': eval_data
+        }), 200
+
+    @app.route('/api/examiner/evaluation/<int:booking_id>', methods=['POST'])
+    @roles_required('examiner')
+    def submit_evaluation(booking_id):
+        user = g.current_user
+        booking = Booking.query.get_or_404(booking_id)
+
+        if booking.slot.examiner_id != user.id:
+            return jsonify({'error': 'Unauthorized: This student is not booked into your slot.'}), 403
+
+        data = request.get_json() or {}
+        remarks = data.get('remarks', '').strip()
+        rubric_scores_data = data.get('rubric_scores', [])
+
+        total_marks = 0.0
+        rubric_items = []
+
+        if rubric_scores_data:
+            for item in rubric_scores_data:
+                rubric = ExaminationRubric.query.get(item.get('rubric_id'))
+                if rubric:
+                    awarded = float(item.get('marks_awarded', 0))
+
+                    awarded = max(0.0, min(awarded, rubric.max_marks))
+                    total_marks += awarded
+                    rubric_items.append({'rubric_id': rubric.id, 'marks': awarded})
+        else:
+            total_marks = float(data.get('total_marks', 0))
+
+        evaluation = booking.evaluation
+        if not evaluation:
+            evaluation = Evaluation(
+                booking_id=booking.id,
+                student_id=booking.student_id,
+                examiner_id=user.id,
+                total_marks=total_marks,
+                remarks=remarks,
+                status='Completed'
+            )
+            db.session.add(evaluation)
+            db.session.flush()
+        else:
+            evaluation.total_marks = total_marks
+            evaluation.remarks = remarks
+            evaluation.evaluation_date = datetime.utcnow()
+            evaluation.status = 'Completed'
+
+            RubricScore.query.filter_by(evaluation_id=evaluation.id).delete()
+
+        for item in rubric_items:
+            score = RubricScore(
+                evaluation_id=evaluation.id,
+                rubric_id=item['rubric_id'],
+                marks_awarded=item['marks']
+            )
+            db.session.add(score)
+
+        booking.status = 'Completed'
+        db.session.commit()
+
+        return jsonify({'message': 'Evaluation submitted successfully.', 'evaluation': evaluation.to_dict()}), 200
+
     return app
 
 app = create_app()

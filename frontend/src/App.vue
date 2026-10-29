@@ -18,6 +18,7 @@
 
       <!-- Role Views -->
       <AdminDashboard v-if="currentUser && currentUser.role === 'admin' && currentTab === 'dashboard'" :stats="stats" />
+      <ExaminerDashboard v-if="currentUser && currentUser.role === 'examiner' && currentTab === 'examiner_dashboard'" :examinerStats="examinerStats" />
       <AnalyticsChart v-if="currentUser && currentUser.role === 'admin' && currentTab === 'analytics'" />
     </main>
   </div>
@@ -28,6 +29,7 @@ import Navbar from './components/Navbar.vue';
 import Login from './components/Login.vue';
 import Register from './components/Register.vue';
 import AdminDashboard from './components/AdminDashboard.vue';
+import ExaminerDashboard from './components/ExaminerDashboard.vue';
 import AnalyticsChart from './components/AnalyticsChart.vue';
 
 export default {
@@ -37,6 +39,7 @@ export default {
     Login,
     Register,
     AdminDashboard,
+    ExaminerDashboard,
     AnalyticsChart
   },
   data() {
@@ -48,6 +51,7 @@ export default {
       alertType: 'secondary',
       loading: false,
       stats: {},
+      examinerStats: {},
     };
   }
 }

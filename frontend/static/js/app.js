@@ -10,6 +10,7 @@ createApp({
 
             // Role-based sub-navigation
             adminSubTab: 'all',
+            examinerSubTab: 'all',
             globalSearch: '',
             searchDropdownOpen: false,
 
@@ -50,6 +51,18 @@ createApp({
             
             selectedExaminerForSlots: null,
             selectedExaminerSlotsList: [],
+
+            // Examiner state
+            examinerStats: {},
+            examinerAssignedExams: [],
+            examinerSlots: [],
+            examinerBookings: [],
+            slotForm: { id: null, examination_id: null, exam_name: '', date: '', start_time: '', end_time: '', capacity: 1, meeting_link: '' },
+            evaluationData: null,
+            rubricMarksMap: {},
+            manualTotalMarks: 0,
+            evaluationRemarks: '',
+
             loginForm: { email: '', password: '' },
             registerForm: { name: '', email: '', password: '', phone: '', department: '' }
         };
@@ -132,6 +145,31 @@ createApp({
                 (s.date && s.date.includes(q))
             );
         },
+        filteredExaminerAssignedExams() {
+            if (!this.globalSearch) return this.examinerAssignedExams;
+            const q = this.globalSearch.toLowerCase();
+            return this.examinerAssignedExams.filter(e =>
+                (e.name && e.name.toLowerCase().includes(q)) ||
+                (e.course_code && e.course_code.toLowerCase().includes(q)) ||
+                (e.exam_type && e.exam_type.toLowerCase().includes(q))
+            );
+        },
+        filteredExaminerSlots() {
+            if (!this.globalSearch) return this.examinerSlots;
+            const q = this.globalSearch.toLowerCase();
+            return this.examinerSlots.filter(s =>
+                (s.examination_name && s.examination_name.toLowerCase().includes(q)) ||
+                (s.date && s.date.includes(q))
+            );
+        },
+        filteredExaminerBookings() {
+            if (!this.globalSearch) return this.examinerBookings;
+            const q = this.globalSearch.toLowerCase();
+            return this.examinerBookings.filter(b =>
+                (b.student_name && b.student_name.toLowerCase().includes(q)) ||
+                (b.examination_name && b.examination_name.toLowerCase().includes(q))
+            );
+        },
         liveSearchResults() {
             if (!this.globalSearch || !this.globalSearch.trim()) return [];
             const q = this.globalSearch.trim().toLowerCase();
@@ -196,6 +234,22 @@ createApp({
                 }
             }
 
+            // Bookings / Slots
+            if (this.currentUser && this.currentUser.role === 'examiner' && this.examinerBookings) {
+                for (const b of this.examinerBookings) {
+                    if ((b.student_name && b.student_name.toLowerCase().includes(q)) ||
+                        (b.examination_name && b.examination_name.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'Student Booking',
+                            badgeClass: 'badge bg-warning text-dark',
+                            title: `Student: ${b.student_name}`,
+                            subtitle: `Exam: ${b.examination_name} | Slot #${b.slot_id} | Status: ${b.is_evaluated ? 'Evaluated' : 'Pending'}`,
+                            item: b,
+                            category: 'examiner_booking'
+                        });
+                    }
+                }
+            }
 
             return results.slice(0, 15);
         },
@@ -275,6 +329,21 @@ createApp({
                     this.$nextTick(() => {
                         const el = document.getElementById('bookings-section');
                         if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                }
+            } else if (this.currentUser.role === 'examiner') {
+                if (res.category === 'exam') {
+                    this.examinerSubTab = 'assigned';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('assigned-exams-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                } else if (res.category === 'examiner_booking') {
+                    this.examinerSubTab = 'evaluations';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('examiner-evaluations-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                        this.openEvaluationModal(res.item);
                     });
                 }
             }
@@ -416,6 +485,12 @@ createApp({
                 this.fetchAdminSlots();
                 this.fetchAdminHistory();
                 this.renderCharts();
+            } else if (this.currentUser.role === 'examiner') {
+                this.examinerSubTab = 'all';
+                this.fetchExaminerDashboard();
+                this.fetchExaminerAssignedExams();
+                this.fetchExaminerSlots();
+                this.fetchExaminerBookings();
             }
         },
 
@@ -690,6 +765,153 @@ createApp({
             this.selectedExaminerSlotsList = this.adminSlotsList.filter(s => s.examiner_id === ex.id);
             this.getModal('examinerSlotsModal')?.show();
         },
+        // --- Examiner Functions ---
+        async fetchExaminerDashboard() {
+            try {
+                const res = await this.apiFetch('/api/examiner/dashboard');
+                this.examinerStats = res;
+            } catch (e) {}
+        },
+
+        async fetchExaminerAssignedExams() {
+            try {
+                const res = await this.apiFetch('/api/examiner/assigned-exams');
+                this.examinerAssignedExams = res.examinations || [];
+            } catch (e) {}
+        },
+
+        async fetchExaminerSlots() {
+            try {
+                const res = await this.apiFetch('/api/examiner/slots');
+                this.examinerSlots = res.slots || [];
+            } catch (e) {}
+        },
+
+        async fetchExaminerBookings() {
+            try {
+                const res = await this.apiFetch('/api/examiner/bookings');
+                this.examinerBookings = res.bookings || [];
+            } catch (e) {}
+        },
+
+        openCreateSlotModal(exam = null) {
+            let defaultExamId = null;
+            let defaultExamName = '';
+            if (exam) {
+                defaultExamId = exam.id;
+                defaultExamName = exam.name;
+            } else if (this.examinerAssignedExams && this.examinerAssignedExams.length > 0) {
+                const openExam = this.examinerAssignedExams.find(e => e.is_slot_creation_open) || this.examinerAssignedExams[0];
+                defaultExamId = openExam.id;
+                defaultExamName = openExam.name;
+            }
+            const todayStr = new Date().toISOString().split('T')[0];
+            this.slotForm = {
+                id: null,
+                examination_id: defaultExamId,
+                exam_name: defaultExamName,
+                date: todayStr,
+                start_time: '10:00',
+                end_time: '10:30',
+                capacity: 1,
+                meeting_link: ''
+            };
+            this.getModal('slotModal')?.show();
+        },
+
+        openEditSlotModal(slot) {
+            this.slotForm = {
+                id: slot.id,
+                examination_id: slot.examination_id,
+                exam_name: slot.examination_name,
+                date: slot.date,
+                start_time: slot.start_time,
+                end_time: slot.end_time,
+                capacity: slot.capacity,
+                meeting_link: slot.meeting_link
+            };
+            this.getModal('slotModal')?.show();
+        },
+
+        async saveSlot() {
+            if (!this.slotForm.examination_id) {
+                this.showAlert('Please select an examination.', 'danger');
+                return;
+            }
+            try {
+                if (this.slotForm.id) {
+                    await this.apiFetch(`/api/examiner/slots/${this.slotForm.id}`, { method: 'PUT', body: this.slotForm });
+                    this.showAlert('Slot updated successfully.');
+                } else {
+                    await this.apiFetch('/api/examiner/slots', { method: 'POST', body: this.slotForm });
+                    this.showAlert('Slot created successfully.');
+                }
+                this.getModal('slotModal')?.hide();
+                await this.fetchExaminerSlots();
+                await this.fetchExaminerDashboard();
+            } catch (e) {}
+        },
+
+        async deleteExaminerSlot(slotId) {
+            if (!confirm('Are you sure you want to remove this slot?')) return;
+            try {
+                await this.apiFetch(`/api/examiner/slots/${slotId}`, { method: 'DELETE' });
+                this.showAlert('Slot removed successfully.');
+                await this.fetchExaminerSlots();
+                await this.fetchExaminerDashboard();
+            } catch (e) {}
+        },
+
+        async openEvaluationModal(booking) {
+            try {
+                const res = await this.apiFetch(`/api/examiner/evaluation/${booking.id}`);
+                this.evaluationData = res;
+                this.rubricMarksMap = {};
+                this.manualTotalMarks = 0;
+                this.evaluationRemarks = '';
+
+                if (res.evaluation) {
+                    this.manualTotalMarks = res.evaluation.total_marks;
+                    this.evaluationRemarks = res.evaluation.remarks || '';
+                    if (res.evaluation.rubric_scores) {
+                        res.evaluation.rubric_scores.forEach(rs => {
+                            this.rubricMarksMap[rs.rubric_id] = rs.marks_awarded;
+                        });
+                    }
+                }
+                this.getModal('evaluationModal')?.show();
+            } catch (e) {}
+        },
+
+        async submitEvaluationForm() {
+            if (!this.evaluationData) return;
+            const bookingId = this.evaluationData.booking.id;
+            const rubricScores = [];
+            for (const r of this.evaluationData.rubrics) {
+                rubricScores.push({
+                    rubric_id: r.id,
+                    marks_awarded: parseFloat(this.rubricMarksMap[r.id] || 0)
+                });
+            }
+
+            const payload = {
+                remarks: this.evaluationRemarks,
+                rubric_scores: rubricScores,
+                total_marks: parseFloat(this.manualTotalMarks || 0)
+            };
+
+            try {
+                await this.apiFetch(`/api/examiner/evaluation/${bookingId}`, {
+                    method: 'POST',
+                    body: payload
+                });
+                this.showAlert('Evaluation saved and marks recorded successfully.');
+                this.getModal('evaluationModal')?.hide();
+                await this.fetchExaminerBookings();
+                await this.fetchExaminerDashboard();
+            } catch (e) {}
+        },
+
         renderCharts() {
             this.$nextTick(() => {
                 if (typeof Chart === 'undefined') return;

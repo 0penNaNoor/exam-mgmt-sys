@@ -524,6 +524,203 @@
                 </div>
 
             </div>
+            <!-- ========================================== -->
+            <!-- EXAMINER DASHBOARD                         -->
+            <!-- ========================================== -->
+            <div v-if="currentUser && currentUser.role === 'examiner'">
+                <h3 class="fw-bold mb-3 text-dark">Examiner Dashboard</h3>
+
+                <!-- Sub-Navigation Pills Inside Dashboard -->
+                <ul class="nav nav-pills mb-4 border-bottom pb-3">
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: examinerSubTab === 'all'}" @click="examinerSubTab = 'all'">All</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: examinerSubTab === 'assigned'}" @click="examinerSubTab = 'assigned'">Assigned Examinations ({{ examinerAssignedExams.length }})</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: examinerSubTab === 'slots'}" @click="examinerSubTab = 'slots'">My Created Slots ({{ examinerSlots.length }})</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: examinerSubTab === 'evaluations'}" @click="examinerSubTab = 'evaluations'">Booked Students & Grading ({{ examinerBookings.length }})</button>
+                    </li>
+                </ul>
+
+                <!-- 1. Overview -->
+                <div v-if="examinerSubTab === 'all'">
+                    <div class="row g-3 mb-4">
+                        <div class="col-sm-6 col-lg-3">
+                            <div class="card h-100 border">
+                                <div class="card-body">
+                                    <div class="text-muted small fw-bold text-uppercase">Assigned Examinations</div>
+                                    <div class="fs-2 fw-bold text-dark">{{ examinerStats.assigned_exams_count || 0 }}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <div class="card h-100 border">
+                                <div class="card-body">
+                                    <div class="text-muted small fw-bold text-uppercase">Created Slots</div>
+                                    <div class="fs-2 fw-bold text-dark">{{ examinerStats.slots_count || 0 }}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <div class="card h-100 border">
+                                <div class="card-body">
+                                    <div class="text-muted small fw-bold text-uppercase">Booked Students</div>
+                                    <div class="fs-2 fw-bold text-dark">{{ examinerStats.booked_students_count || 0 }}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-sm-6 col-lg-3">
+                            <div class="card h-100 border">
+                                <div class="card-body">
+                                    <div class="text-muted small fw-bold text-uppercase">Pending Evaluations</div>
+                                    <div class="fs-2 fw-bold text-dark">{{ examinerStats.pending_evaluations_count || 0 }}</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. Assigned Examinations -->
+                <div id="assigned-exams-section" v-if="examinerSubTab === 'all' || examinerSubTab === 'assigned'" class="card border mb-4">
+                    <div class="card-header bg-white py-3">
+                        <h5 class="mb-0 fw-bold text-dark">Assigned Examinations</h5>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Course</th>
+                                    <th>Exam Name</th>
+                                    <th>Type</th>
+                                    <th>Duration</th>
+                                    <th>Max Marks</th>
+                                    <th>Slot Creation Window</th>
+                                    <th class="text-end">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="e in filteredExaminerAssignedExams" :key="e.id">
+                                    <td>{{ e.id }}</td>
+                                    <td><span class="badge bg-secondary">{{ e.course_code }}</span></td>
+                                    <td class="fw-bold">{{ e.name }}</td>
+                                    <td>{{ e.exam_type }}</td>
+                                    <td>{{ e.duration }} min</td>
+                                    <td>{{ e.max_marks }}</td>
+                                    <td>
+                                        <small>{{ e.slot_creation_start || '-' }} to {{ e.slot_creation_end || '-' }}</small>
+                                        <span v-if="e.is_slot_creation_open" class="badge bg-success ms-1">Open</span>
+                                        <span v-else class="badge bg-secondary ms-1">Closed</span>
+                                    </td>
+                                    <td class="text-end">
+                                        <button v-if="e.is_slot_creation_open" class="btn btn-success btn-sm" @click="openCreateSlotModal(e)">
+                                            + Fill Availability
+                                        </button>
+                                        <span v-else class="text-muted small">Slot Creation Closed</span>
+                                    </td>
+                                </tr>
+                                <tr v-if="filteredExaminerAssignedExams.length === 0">
+                                    <td colspan="8" class="text-center text-muted py-3">No examinations assigned to you yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 3. Created Examination Slots (WITHOUT 'Available' column) -->
+                <div id="examiner-slots-section" v-if="examinerSubTab === 'all' || examinerSubTab === 'slots'" class="card border mb-4">
+                    <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+                        <h5 class="mb-0 fw-bold text-dark">Created Examination Slots</h5>
+                        <button class="btn btn-success btn-sm" @click="openCreateSlotModal()">+ Create Slot</button>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Slot ID</th>
+                                    <th>Examination</th>
+                                    <th>Date</th>
+                                    <th>Start Time</th>
+                                    <th>End Time</th>
+                                    <th>Capacity</th>
+                                    <th>Status</th>
+                                    <th class="text-end">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="s in filteredExaminerSlots" :key="s.id">
+                                    <td>#{{ s.id }}</td>
+                                    <td class="fw-bold">{{ s.examination_name }}</td>
+                                    <td>{{ s.date }}</td>
+                                    <td>{{ s.start_time }}</td>
+                                    <td>{{ s.end_time }}</td>
+                                    <td>{{ s.capacity }}</td>
+                                    <td><span :class="getStatusBadgeClass(s.status)">{{ s.status }}</span></td>
+                                    <td class="text-end">
+                                        <button v-if="s.booked_count === 0" class="btn btn-outline-dark btn-sm me-1" @click="openEditSlotModal(s)">Edit</button>
+                                        <button v-if="s.booked_count === 0" class="btn btn-outline-danger btn-sm" @click="deleteExaminerSlot(s.id)">Remove</button>
+                                        <span v-else class="badge bg-secondary">Booked (Locked)</span>
+                                    </td>
+                                </tr>
+                                <tr v-if="filteredExaminerSlots.length === 0">
+                                    <td colspan="8" class="text-center text-muted py-3">No slots created yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 4. Booked Students & Grading (Labelled 'Grade' instead of 'Rubric') -->
+                <div id="examiner-evaluations-section" v-if="examinerSubTab === 'all' || examinerSubTab === 'evaluations'" class="card border mb-4">
+                    <div class="card-header bg-white py-3">
+                        <h5 class="mb-0 fw-bold text-dark">Booked Students & Grading</h5>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Slot ID</th>
+                                    <th>Student Name</th>
+                                    <th>Examination</th>
+                                    <th>Booking Date</th>
+                                    <th>Status</th>
+                                    <th class="text-end">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="b in filteredExaminerBookings" :key="b.id">
+                                    <td>#{{ b.id }}</td>
+                                    <td>#{{ b.slot_id }}</td>
+                                    <td class="fw-bold">{{ b.student_name }}</td>
+                                    <td>{{ b.examination_name }}</td>
+                                    <td>{{ b.booking_date }}</td>
+                                    <td>
+                                        <span :class="b.is_evaluated ? 'badge bg-success' : 'badge bg-warning text-dark'">
+                                            {{ b.is_evaluated ? 'Evaluated' : 'Pending' }}
+                                        </span>
+                                    </td>
+                                    <td class="text-end">
+                                        <button v-if="b.is_evaluated" class="btn btn-danger btn-sm fw-bold" @click="openEvaluationModal(b)">
+                                            Graded
+                                        </button>
+                                        <button v-else class="btn btn-success btn-sm fw-bold" @click="openEvaluationModal(b)">
+                                            Grade
+                                        </button>
+                                    </td>
+                                </tr>
+                                <tr v-if="filteredExaminerBookings.length === 0">
+                                    <td colspan="7" class="text-center text-muted py-3">No students booked into your slots yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
         <!-- ========================================== -->
         <!-- MODALS                                     -->
         <!-- ========================================== -->
@@ -867,6 +1064,111 @@
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
                     </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 6. Slot Creation Modal (Examiner side) -->
+        <div class="modal fade" id="slotModal" tabindex="-1">
+            <div class="modal-dialog">
+                <div class="modal-content">
+                    <div class="modal-header bg-white text-dark border-bottom">
+                        <h5 class="modal-title fw-bold">{{ slotForm.id ? 'Edit Slot' : 'Create Examination Slot' }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <form @submit.prevent="saveSlot">
+                        <div class="modal-body">
+                            <div class="mb-3" v-if="!slotForm.id && examinerAssignedExams.length > 0">
+                                <label class="form-label fw-bold">Examination:</label>
+                                <select class="form-select" v-model="slotForm.examination_id" required>
+                                    <option value="" disabled>Select Examination</option>
+                                    <option v-for="e in examinerAssignedExams" :key="e.id" :value="e.id">
+                                        {{ e.name }} ({{ e.course_code }}) - {{ e.is_slot_creation_open ? 'Window Open' : 'Status: ' + e.status }}
+                                    </option>
+                                </select>
+                            </div>
+                            <div class="mb-3" v-else>
+                                <label class="form-label fw-bold">Examination:</label>
+                                <input type="text" class="form-control" :value="slotForm.exam_name" disabled>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Date:</label>
+                                <input type="date" class="form-control" v-model="slotForm.date" required>
+                            </div>
+                            <div class="row g-3 mb-3">
+                                <div class="col-6">
+                                    <label class="form-label fw-bold">Start Time:</label>
+                                    <input type="time" class="form-control" v-model="slotForm.start_time" required>
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label fw-bold">End Time:</label>
+                                    <input type="time" class="form-control" v-model="slotForm.end_time" required>
+                                </div>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Maximum Capacity:</label>
+                                <input type="number" class="form-control" v-model="slotForm.capacity" min="1" required>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Meeting Link (Optional):</label>
+                                <input type="url" class="form-control" v-model="slotForm.meeting_link">
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-success">Save Slot</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- 7. Evaluation & Grading Modal (Examiner side) -->
+        <div class="modal fade" id="evaluationModal" tabindex="-1">
+            <div class="modal-dialog modal-lg">
+                <div class="modal-content">
+                    <div class="modal-header bg-white text-dark border-bottom">
+                        <h5 class="modal-title fw-bold">Grade Student Examination</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <form @submit.prevent="submitEvaluationForm">
+                        <div class="modal-body" v-if="evaluationData">
+                            <div class="row g-2 mb-3 bg-light p-3 rounded">
+                                <div class="col-md-4"><strong>Slot ID:</strong> #{{ evaluationData.booking.slot_id }}</div>
+                                <div class="col-md-4"><strong>Student:</strong> {{ evaluationData.booking.student_name }}</div>
+                                <div class="col-md-4"><strong>Date/Time:</strong> {{ evaluationData.booking.exam_date }} ({{ evaluationData.booking.start_time }})</div>
+                            </div>
+
+                            <h6 class="fw-bold mb-2">Rubric Criteria & Awarded Marks:</h6>
+                            <div v-for="rubric in evaluationData.rubrics" :key="rubric.id" class="card mb-2 p-3 border">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <span class="fw-bold">{{ rubric.criterion_name }}</span>
+                                    <span class="badge bg-secondary">Max Marks: {{ rubric.max_marks }} (Weightage: {{ rubric.weightage }})</span>
+                                </div>
+                                <p class="text-muted small mb-2">{{ rubric.description }}</p>
+                                <div class="row align-items-center">
+                                    <div class="col-auto"><label class="col-form-label fw-semibold">Awarded Marks:</label></div>
+                                    <div class="col-auto">
+                                        <input type="number" step="0.5" min="0" :max="rubric.max_marks" class="form-control form-control-sm" v-model="rubricMarksMap[rubric.id]" required>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div v-if="evaluationData.rubrics.length === 0" class="mb-3">
+                                <label class="form-label fw-bold">Total Marks (Max: {{ evaluationData.examination.max_marks }}):</label>
+                                <input type="number" step="0.5" class="form-control" v-model="manualTotalMarks" required>
+                            </div>
+
+                            <div class="mb-3 mt-3">
+                                <label class="form-label fw-bold">Examiner Remarks & Feedback:</label>
+                                <textarea class="form-control" rows="3" v-model="evaluationRemarks"></textarea>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-success fw-bold">Submit Evaluation</button>
+                        </div>
+                    </form>
                 </div>
             </div>
         </div>

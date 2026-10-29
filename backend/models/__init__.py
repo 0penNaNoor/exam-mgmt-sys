@@ -27,6 +27,8 @@ class User(db.Model):
     examiner_profile = db.relationship('ExaminerProfile', back_populates='user', uselist=False, cascade='all, delete-orphan')
     slots = db.relationship('ExaminationSlot', back_populates='examiner', foreign_keys='ExaminationSlot.examiner_id', cascade='all, delete-orphan')
     student_bookings = db.relationship('Booking', back_populates='student', foreign_keys='Booking.student_id', cascade='all, delete-orphan')
+    examiner_evaluations = db.relationship('Evaluation', back_populates='examiner', foreign_keys='Evaluation.examiner_id', cascade='all, delete-orphan')
+    student_evaluations = db.relationship('Evaluation', back_populates='student', foreign_keys='Evaluation.student_id', cascade='all, delete-orphan')
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -285,6 +287,7 @@ class Booking(db.Model):
 
     student = db.relationship('User', back_populates='student_bookings')
     slot = db.relationship('ExaminationSlot', back_populates='bookings')
+    evaluation = db.relationship('Evaluation', back_populates='booking', uselist=False, cascade='all, delete-orphan')
 
     def to_dict(self):
         return {
@@ -308,6 +311,63 @@ class Booking(db.Model):
             'booking_date': self.booking_date.strftime('%Y-%m-%d %H:%M:%S') if self.booking_date else '',
             'status': self.status,
             'rescheduled_by_admin': self.rescheduled_by_admin,
+            'is_evaluated': self.evaluation is not None,
+            'evaluation_marks': self.evaluation.total_marks if self.evaluation else None,
+            'evaluation_remarks': self.evaluation.remarks if self.evaluation else '',
             'results_published': self.slot.examination.results_published if self.slot and self.slot.examination else False
         }
 
+class Evaluation(db.Model):
+    __tablename__ = 'evaluations'
+
+    id = db.Column(db.Integer, primary_key=True)
+    booking_id = db.Column(db.Integer, db.ForeignKey('bookings.id', ondelete='CASCADE'), unique=True, nullable=False)
+    student_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    examiner_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    total_marks = db.Column(db.Float, nullable=False)
+    remarks = db.Column(db.Text, nullable=True)
+    evaluation_date = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    status = db.Column(db.String(20), default='Completed', nullable=False)
+
+    booking = db.relationship('Booking', back_populates='evaluation')
+    student = db.relationship('User', foreign_keys=[student_id], back_populates='student_evaluations')
+    examiner = db.relationship('User', foreign_keys=[examiner_id], back_populates='examiner_evaluations')
+    rubric_scores = db.relationship('RubricScore', back_populates='evaluation', cascade='all, delete-orphan')
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'booking_id': self.booking_id,
+            'student_id': self.student_id,
+            'student_name': self.student.name if self.student else '',
+            'examiner_id': self.examiner_id,
+            'examiner_name': self.examiner.name if self.examiner else '',
+            'examiner_department': self.examiner.department if self.examiner else '',
+            'total_marks': self.total_marks,
+            'remarks': self.remarks or '',
+            'evaluation_date': self.evaluation_date.strftime('%Y-%m-%d %H:%M:%S') if self.evaluation_date else '',
+            'status': self.status,
+            'rubric_scores': [rs.to_dict() for rs in self.rubric_scores]
+        }
+
+class RubricScore(db.Model):
+    __tablename__ = 'rubric_scores'
+
+    id = db.Column(db.Integer, primary_key=True)
+    evaluation_id = db.Column(db.Integer, db.ForeignKey('evaluations.id', ondelete='CASCADE'), nullable=False, index=True)
+    rubric_id = db.Column(db.Integer, db.ForeignKey('examination_rubrics.id', ondelete='CASCADE'), nullable=False)
+    marks_awarded = db.Column(db.Float, nullable=False)
+
+    evaluation = db.relationship('Evaluation', back_populates='rubric_scores')
+    rubric = db.relationship('ExaminationRubric', back_populates='rubric_scores')
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'evaluation_id': self.evaluation_id,
+            'rubric_id': self.rubric_id,
+            'criterion_name': self.rubric.criterion_name if self.rubric else '',
+            'max_marks': self.rubric.max_marks if self.rubric else 0,
+            'weightage': self.rubric.weightage if self.rubric else 1.0,
+            'marks_awarded': self.marks_awarded
+        }
