@@ -11,6 +11,7 @@ createApp({
             // Role-based sub-navigation
             adminSubTab: 'all',
             examinerSubTab: 'all',
+            studentSubTab: 'all',
             globalSearch: '',
             searchDropdownOpen: false,
 
@@ -62,6 +63,20 @@ createApp({
             rubricMarksMap: {},
             manualTotalMarks: 0,
             evaluationRemarks: '',
+
+            // Student state
+            studentStats: {},
+            studentAvailableExams: [],
+            studentBookingsList: [],
+            studentResultsList: [],
+            selectedExamForSlots: null,
+            examSlotsForStudent: [],
+            profileForm: { name: '', email: '', phone: '', department: '' },
+            // Student filtering
+            studentCourseFilter: '',
+            studentStatusFilter: '',
+            studentDateFilter: '',
+            hideBookedExams: false,
 
             loginForm: { email: '', password: '' },
             registerForm: { name: '', email: '', password: '', phone: '', department: '' }
@@ -170,6 +185,71 @@ createApp({
                 (b.examination_name && b.examination_name.toLowerCase().includes(q))
             );
         },
+        filteredStudentAvailableExams() {
+            let list = this.studentAvailableExams;
+            if (this.hideBookedExams) {
+                list = list.filter(e => !this.isExamBooked(e.id));
+            }
+            if (this.studentCourseFilter) {
+                list = list.filter(e => e.course_id === this.studentCourseFilter || e.course_code === this.studentCourseFilter);
+            }
+            if (this.studentStatusFilter) {
+                if (this.studentStatusFilter === 'Open') {
+                    list = list.filter(e => e.is_booking_open);
+                } else if (this.studentStatusFilter === 'Closed') {
+                    list = list.filter(e => !e.is_booking_open);
+                } else if (this.studentStatusFilter === 'Booked') {
+                    list = list.filter(e => this.isExamBooked(e.id));
+                } else if (this.studentStatusFilter === 'Unbooked') {
+                    list = list.filter(e => !this.isExamBooked(e.id) && e.is_booking_open);
+                } else {
+                    list = list.filter(e => e.status === this.studentStatusFilter);
+                }
+            }
+            if (this.studentDateFilter) {
+                list = list.filter(e => {
+                    if (e.booking_start && e.booking_end) {
+                        return this.studentDateFilter >= e.booking_start && this.studentDateFilter <= e.booking_end;
+                    }
+                    return true;
+                });
+            }
+            if (!this.globalSearch) return list;
+            const q = this.globalSearch.toLowerCase();
+            return list.filter(e =>
+                (e.name && e.name.toLowerCase().includes(q)) ||
+                (e.course_code && e.course_code.toLowerCase().includes(q)) ||
+                (e.course_name && e.course_name.toLowerCase().includes(q)) ||
+                (e.exam_type && e.exam_type.toLowerCase().includes(q))
+            );
+        },
+        filteredStudentBookingsList() {
+            if (!this.globalSearch) return this.studentBookingsList;
+            const q = this.globalSearch.toLowerCase();
+            return this.studentBookingsList.filter(b =>
+                (b.examination_name && b.examination_name.toLowerCase().includes(q)) ||
+                (b.status && b.status.toLowerCase().includes(q)) ||
+                (b.examiner_name && b.examiner_name.toLowerCase().includes(q))
+            );
+        },
+        filteredStudentResultsList() {
+            if (!this.globalSearch) return this.studentResultsList;
+            const q = this.globalSearch.toLowerCase();
+            return this.studentResultsList.filter(r =>
+                (r.examination_name && r.examination_name.toLowerCase().includes(q)) ||
+                (r.course_code && r.course_code.toLowerCase().includes(q))
+            );
+        },
+        filteredExamSlotsForStudent() {
+            if (!this.globalSearch) return this.examSlotsForStudent;
+            const q = this.globalSearch.toLowerCase();
+            return this.examSlotsForStudent.filter(s =>
+                (s.examiner_name && s.examiner_name.toLowerCase().includes(q)) ||
+                (s.date && s.date.includes(q)) ||
+                (s.start_time && s.start_time.includes(q))
+            );
+        }
+,
         liveSearchResults() {
             if (!this.globalSearch || !this.globalSearch.trim()) return [];
             const q = this.globalSearch.trim().toLowerCase();
@@ -249,6 +329,21 @@ createApp({
                         });
                     }
                 }
+            } else if (this.currentUser && this.currentUser.role === 'student' && this.studentBookingsList) {
+                for (const b of this.studentBookingsList) {
+                    if ((b.examination_name && b.examination_name.toLowerCase().includes(q)) ||
+                        (b.course_name && b.course_name.toLowerCase().includes(q)) ||
+                        (b.examiner_name && b.examiner_name.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'My Booking',
+                            badgeClass: 'badge bg-success',
+                            title: `${b.examination_name || 'Exam'}`,
+                            subtitle: `Date: ${b.slot_date || b.booking_date} | Examiner: ${b.examiner_name} | Status: ${b.status}`,
+                            item: b,
+                            category: 'student_booking'
+                        });
+                    }
+                }
             }
 
             return results.slice(0, 15);
@@ -262,6 +357,34 @@ createApp({
     },
 
     methods: {
+        isExamBooked(examId) {
+            if (!this.studentBookingsList || !examId) return false;
+            return this.studentBookingsList.some(b => b.examination_id === examId && b.status !== 'Cancelled');
+        },
+        getExamBooking(examId) {
+            if (!this.studentBookingsList || !examId) return null;
+            return this.studentBookingsList.find(b => b.examination_id === examId && b.status !== 'Cancelled');
+        },
+        matchDept(d1, d2) {
+            if (!d1 || !d2) return false;
+            const a = d1.trim().toUpperCase();
+            const b = d2.trim().toUpperCase();
+            if (a === b || a.includes(b) || b.includes(a)) return true;
+            const aliases = {
+                'CSE': ['COMPUTER', 'CS', 'CSE'],
+                'EEE': ['ELECTRICAL', 'EEE'],
+                'ECE': ['ELECTRONICS', 'ECE'],
+                'CIVIL': ['CIVIL'],
+                'MECH': ['MECHANICAL', 'MECH'],
+                'IT': ['INFORMATION TECHNOLOGY', 'IT']
+            };
+            for (const [key, list] of Object.entries(aliases)) {
+                const matchA = (a === key || list.some(x => a.includes(x)));
+                const matchB = (b === key || list.some(x => b.includes(x)));
+                if (matchA && matchB) return true;
+            }
+            return false;
+        },
         async fetchAdminStudents() {
             try {
                 const res = await this.apiFetch('/api/admin/students');
@@ -344,6 +467,30 @@ createApp({
                         const el = document.getElementById('examiner-evaluations-section');
                         if (el) el.scrollIntoView({ behavior: 'smooth' });
                         this.openEvaluationModal(res.item);
+                    });
+                }
+            } else if (this.currentUser.role === 'student') {
+                if (res.category === 'exam') {
+                    this.studentSubTab = 'exams';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('available-exams-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                        if (res.item.is_eligible) {
+                            this.viewExamSlots(res.item);
+                        }
+                    });
+                } else if (res.category === 'course') {
+                    this.studentSubTab = 'exams';
+                    this.studentCourseFilter = res.item.id;
+                    this.$nextTick(() => {
+                        const el = document.getElementById('available-exams-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    });
+                } else if (res.category === 'student_booking') {
+                    this.studentSubTab = 'bookings';
+                    this.$nextTick(() => {
+                        const el = document.getElementById('my-bookings-section');
+                        if (el) el.scrollIntoView({ behavior: 'smooth' });
                     });
                 }
             }
@@ -491,6 +638,11 @@ createApp({
                 this.fetchExaminerAssignedExams();
                 this.fetchExaminerSlots();
                 this.fetchExaminerBookings();
+            } else if (this.currentUser.role === 'student') {
+                this.studentSubTab = 'all';
+                this.fetchStudentDashboard();
+                this.fetchStudentExams();
+                this.fetchStudentBookings();
             }
         },
 
@@ -909,6 +1061,91 @@ createApp({
                 this.getModal('evaluationModal')?.hide();
                 await this.fetchExaminerBookings();
                 await this.fetchExaminerDashboard();
+            } catch (e) {}
+        },
+
+        // --- Student Functions ---
+        async fetchStudentDashboard() {
+            try {
+                const res = await this.apiFetch('/api/student/dashboard');
+                this.studentStats = res;
+            } catch (e) {}
+        },
+
+        async fetchStudentExams() {
+            try {
+                const res = await this.apiFetch('/api/student/examinations');
+                this.studentAvailableExams = res.examinations || [];
+            } catch (e) {}
+        },
+
+        async fetchStudentBookings() {
+            try {
+                const res = await this.apiFetch('/api/student/bookings');
+                this.studentBookingsList = res.bookings || [];
+            } catch (e) {}
+        },
+
+        async viewAvailableSlotsForExam(exam) {
+            this.selectedExamForSlots = exam;
+            try {
+                const res = await this.apiFetch(`/api/student/examinations/${exam.id}/slots`);
+                this.examSlotsForStudent = res.slots || [];
+                this.getModal('studentSlotsModal')?.show();
+            } catch (e) {}
+        },
+
+        async confirmBookSlot(slot) {
+            if (!confirm(`Confirm booking for ${this.selectedExamForSlots?.name} on ${slot.date} (${slot.start_time} - ${slot.end_time})?`)) return;
+            try {
+                await this.apiFetch('/api/student/book-slot', {
+                    method: 'POST',
+                    body: { slot_id: slot.id }
+                });
+                this.showAlert('Examination slot booked successfully!', 'success');
+                this.getModal('studentSlotsModal')?.hide();
+                await this.fetchStudentBookings();
+                await this.fetchStudentDashboard();
+                await this.fetchStudentExams();
+            } catch (e) {}
+        },
+
+        async cancelBooking(booking) {
+            if (!confirm(`Cancel booking for ${booking.examination_name} on ${booking.exam_date}?`)) return;
+            try {
+                await this.apiFetch(`/api/student/cancel-booking/${booking.id}`, { method: 'POST' });
+                this.showAlert('Booking cancelled.');
+                await this.fetchStudentBookings();
+                await this.fetchStudentDashboard();
+                await this.fetchStudentExams();
+            } catch (e) {}
+        },
+
+        openProfileModal() {
+            if (this.currentUser) {
+                this.profileForm = {
+                    name: this.currentUser.name,
+                    email: this.currentUser.email,
+                    phone: this.currentUser.phone || '',
+                    department: this.currentUser.department || ''
+                };
+                this.getModal('profileModal')?.show();
+            }
+        },
+
+        async updateProfile() {
+            try {
+                const res = await this.apiFetch('/api/student/profile', {
+                    method: 'PUT',
+                    body: this.profileForm
+                });
+                this.currentUser.name = res.profile.name;
+                this.currentUser.phone = res.profile.phone;
+                this.currentUser.department = res.profile.department;
+                this.showAlert('Profile updated successfully.');
+                this.getModal('profileModal')?.hide();
+                await this.fetchStudentExams();
+                await this.fetchStudentExams();
             } catch (e) {}
         },
 

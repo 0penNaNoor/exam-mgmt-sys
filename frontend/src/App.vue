@@ -19,6 +19,7 @@
       <!-- Role Views -->
       <AdminDashboard v-if="currentUser && currentUser.role === 'admin' && currentTab === 'dashboard'" :stats="stats" />
       <ExaminerDashboard v-if="currentUser && currentUser.role === 'examiner' && currentTab === 'examiner_dashboard'" :examinerStats="examinerStats" />
+      <StudentDashboard v-if="currentUser && currentUser.role === 'student' && currentTab === 'student_dashboard'" :studentStats="studentStats" :exportLoading="exportLoading" @export="triggerExport" />
       <AnalyticsChart v-if="currentUser && currentUser.role === 'admin' && currentTab === 'analytics'" />
     </main>
   </div>
@@ -30,6 +31,7 @@ import Login from './components/Login.vue';
 import Register from './components/Register.vue';
 import AdminDashboard from './components/AdminDashboard.vue';
 import ExaminerDashboard from './components/ExaminerDashboard.vue';
+import StudentDashboard from './components/StudentDashboard.vue';
 import AnalyticsChart from './components/AnalyticsChart.vue';
 
 export default {
@@ -40,6 +42,7 @@ export default {
     Register,
     AdminDashboard,
     ExaminerDashboard,
+    StudentDashboard,
     AnalyticsChart
   },
   data() {
@@ -52,6 +55,7 @@ export default {
       loading: false,
       stats: {},
       examinerStats: {},
+      studentStats: {}
     };
   }
 }

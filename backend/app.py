@@ -1,3 +1,25 @@
+def depts_match(d1, d2):
+    if not d1 or not d2:
+        return False
+    a = d1.strip().upper()
+    b = d2.strip().upper()
+    if a == b or a in b or b in a:
+        return True
+    aliases = {
+        'CSE': ['COMPUTER', 'CS', 'CSE'],
+        'EEE': ['ELECTRICAL', 'EEE'],
+        'ECE': ['ELECTRONICS', 'ECE'],
+        'CIVIL': ['CIVIL'],
+        'MECH': ['MECHANICAL', 'MECH'],
+        'IT': ['INFORMATION TECHNOLOGY', 'IT']
+    }
+    for key, alist in aliases.items():
+        mA = (a == key or any(x in a for x in alist))
+        mB = (b == key or any(x in b for x in alist))
+        if mA and mB:
+            return True
+    return False
+
 import os
 from datetime import datetime, date
 from flask import Flask, render_template, request, jsonify, send_from_directory, g
@@ -770,6 +792,176 @@ def create_app(config_class=DevelopmentConfig):
         db.session.commit()
 
         return jsonify({'message': 'Evaluation submitted successfully.', 'evaluation': evaluation.to_dict()}), 200
+
+    @app.route('/api/student/dashboard', methods=['GET'])
+    @roles_required('student')
+    def student_dashboard():
+        user = g.current_user
+        bookings = Booking.query.filter_by(student_id=user.id).all()
+        upcoming = [b for b in bookings if b.status == 'Booked']
+        published_results = [b for b in bookings if b.evaluation and b.slot.examination.results_published]
+
+        available_exams = Examination.query.filter_by(status='Booking Open').all()
+
+        return jsonify({
+            'upcoming_exams_count': len(upcoming),
+            'completed_exams_count': len([b for b in bookings if b.status == 'Completed']),
+            'published_results_count': len(published_results),
+            'available_exams_count': len(available_exams)
+        }), 200
+
+    @app.route('/api/student/examinations', methods=['GET'])
+    @login_required
+    def student_examinations():
+        """List and search available examinations for students with department eligibility flags."""
+        user = g.current_user
+        search = request.args.get('q', '').strip().lower()
+        course_id = request.args.get('course_id', type=int)
+
+
+        query = Examination.query.filter(Examination.status.in_(['Booking Open', 'Slot Creation']))
+        if course_id:
+            query = query.filter_by(course_id=course_id)
+        if search:
+            query = query.join(Course).filter(
+                (Examination.name.ilike(f'%{search}%')) |
+                (Course.name.ilike(f'%{search}%')) |
+                (Course.course_code.ilike(f'%{search}%'))
+            )
+
+        exams = query.order_by(Examination.created_at.desc()).all()
+        result = []
+        for e in exams:
+            item = e.to_dict(include_details=True)
+            course_dept = e.course.department.strip() if (e.course and e.course.department) else None
+            is_eligible = True
+            eligibility_reason = ""
+            if user and user.role == 'student' and user.department and course_dept:
+                if not depts_match(user.department, course_dept):
+                    is_eligible = False
+                    eligibility_reason = f"Restricted to {course_dept} department students. Your department is {user.department}."
+            item['is_eligible'] = is_eligible
+            item['eligibility_reason'] = eligibility_reason
+            item['course_department'] = course_dept or ''
+            result.append(item)
+
+
+        return jsonify({'examinations': result, 'from_cache': False}), 200
+
+    @app.route('/api/student/examinations/<int:exam_id>/slots', methods=['GET'])
+    @login_required
+    def get_examination_slots(exam_id):
+        slots = (
+            ExaminationSlot.query
+            .filter_by(examination_id=exam_id)
+            .order_by(ExaminationSlot.date.asc(), ExaminationSlot.start_time.asc())
+            .all()
+        )
+        result = [s.to_dict() for s in slots]
+        return jsonify({'slots': result, 'from_cache': False}), 200
+
+    @app.route('/api/student/book-slot', methods=['POST'])
+    @roles_required('student')
+    def book_slot():
+        user = g.current_user
+        data = request.get_json() or {}
+        slot_id = data.get('slot_id')
+
+        if not slot_id:
+            return jsonify({'error': 'Slot ID is required.'}), 400
+
+        slot = ExaminationSlot.query.get_or_404(slot_id)
+        exam = slot.examination
+
+        if not exam.is_booking_open():
+            return jsonify({
+                'error': f'Booking is not open for this examination. Window: {exam.booking_start} to {exam.booking_end}.'
+            }), 400
+
+        # Enforce student branch/department eligibility
+        course_dept = exam.course.department.strip() if (exam.course and exam.course.department) else None
+        if user.department and course_dept:
+            if not depts_match(user.department, course_dept):
+                return jsonify({
+                    'error': f'You are not eligible to book this examination. Course is restricted to {course_dept} students (Your registered department is {user.department}).'
+                }), 403
+
+
+        slot.available_seats -= 1
+        slot.update_status()
+
+        booking = Booking(
+            student_id=user.id,
+            slot_id=slot.id,
+            status='Booked'
+        )
+        db.session.add(booking)
+        db.session.commit()
+
+        return jsonify({'message': 'Slot booked successfully!', 'booking': booking.to_dict()}), 201
+
+    @app.route('/api/student/cancel-booking/<int:booking_id>', methods=['POST'])
+    @roles_required('student')
+    def cancel_booking(booking_id):
+        user = g.current_user
+        booking = Booking.query.get_or_404(booking_id)
+
+        if booking.student_id != user.id:
+            return jsonify({'error': 'Unauthorized to cancel this booking.'}), 403
+
+        if booking.status != 'Booked':
+            return jsonify({'error': f'Cannot cancel booking with status {booking.status}.'}), 400
+
+        slot = booking.slot
+        exam = slot.examination
+
+        today = date.today()
+        if slot.date < today:
+            return jsonify({'error': 'Cannot cancel a booking after the examination date.'}), 400
+
+        if exam.booking_end and today > exam.booking_end:
+            return jsonify({'error': 'Cannot cancel booking after the examination booking deadline.'}), 400
+
+        slot.available_seats += 1
+        slot.update_status()
+
+        booking.status = 'Cancelled'
+        db.session.commit()
+
+        return jsonify({'message': 'Booking cancelled successfully.', 'booking': booking.to_dict()}), 200
+
+    @app.route('/api/student/bookings', methods=['GET'])
+    @roles_required('student')
+    def student_bookings():
+        user = g.current_user
+        bookings = (
+            Booking.query
+            .filter_by(student_id=user.id)
+            .order_by(Booking.booking_date.desc())
+            .all()
+        )
+        return jsonify({'bookings': [b.to_dict() for b in bookings]}), 200
+
+    @app.route('/api/student/profile', methods=['GET'])
+    @roles_required('student')
+    def get_student_profile():
+        user = g.current_user
+        return jsonify({'profile': user.to_dict()}), 200
+
+    @app.route('/api/student/profile', methods=['PUT'])
+    @roles_required('student')
+    def update_student_profile():
+        user = g.current_user
+        data = request.get_json() or {}
+        if 'name' in data and data['name'].strip():
+            user.name = data['name'].strip()
+        if 'phone' in data:
+            user.phone = data['phone'].strip()
+        if 'department' in data:
+            user.department = data['department'].strip()
+
+        db.session.commit()
+        return jsonify({'message': 'Profile updated successfully.', 'profile': user.to_dict()}), 200
 
     return app
 
