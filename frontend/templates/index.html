@@ -170,6 +170,12 @@
                     <li class="nav-item">
                         <button class="nav-link" :class="{active: adminSubTab === 'slots'}" @click="adminSubTab = 'slots'">Examiner Slots ({{ adminSlotsList.length }})</button>
                     </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: adminSubTab === 'bookings'}" @click="adminSubTab = 'bookings'">Student Bookings ({{ adminBookings.length }})</button>
+                    </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: adminSubTab === 'history'}" @click="adminSubTab = 'history'">History ({{ adminHistory.length }})</button>
+                    </li>
                 </ul>
 
                 <!-- 1. Overview Metric Cards & Quick Actions -->
@@ -377,6 +383,7 @@
                                     <th>Duration</th>
                                     <th>Max Marks</th>
                                     <th>Status</th>
+                                    <th>Results</th>
                                     <th>Change Status</th>
                                     <th class="text-end">Action</th>
                                 </tr>
@@ -390,6 +397,10 @@
                                     <td>{{ e.duration }} min</td>
                                     <td>{{ e.max_marks }}</td>
                                     <td><span :class="getStatusBadgeClass(e.status)">{{ e.status }}</span></td>
+                                    <td>
+                                        <span v-if="e.results_published" class="badge bg-success">Published</span>
+                                        <span v-else class="badge bg-secondary">Unpublished</span>
+                                    </td>
                                     <td>
                                         <div class="dropdown">
                                             <button class="btn btn-outline-dark btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown">
@@ -408,6 +419,9 @@
                                         <div class="btn-group btn-group-sm">
                                             <button class="btn btn-outline-dark" @click="openExamModal(e)">Edit</button>
                                             <button class="btn btn-outline-success" @click="openRubricsModal(e)">Rubrics ({{ e.rubrics_count }})</button>
+                                            <button class="btn" :class="e.results_published ? 'btn-outline-warning' : 'btn-outline-success'" @click="togglePublishResults(e)">
+                                                {{ e.results_published ? 'Unpublish' : 'Publish' }}
+                                            </button>
                                             <button class="btn btn-outline-danger" @click="deleteExam(e.id)">Delete</button>
                                         </div>
                                     </td>
@@ -458,6 +472,64 @@
                                 </tr>
                                 <tr v-if="filteredCourses.length === 0">
                                     <td colspan="7" class="text-center text-muted py-3">No courses found.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- 5. Bookings Management -->
+                <div id="bookings-section" v-if="adminSubTab === 'all' || adminSubTab === 'bookings'" class="card border mb-4">
+                    <div class="card-header bg-white py-3">
+                        <div class="row align-items-center">
+                            <div class="col-md-6">
+                                <h5 class="mb-0 fw-bold text-dark">Student Bookings</h5>
+                            </div>
+                            <div class="col-md-6 text-end">
+                                <select class="form-select form-select-sm d-inline-block w-auto" v-model="selectedExamFilter" @change="fetchAdminBookings">
+                                    <option :value="null">All Examinations</option>
+                                    <option v-for="e in examinations.filter(ex => ex.status !== 'Completed')" :key="e.id" :value="e.id">{{ e.name }} ({{ e.course_code }})</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Booking ID</th>
+                                    <th>Student</th>
+                                    <th>Examination</th>
+                                    <th>Slot Date & Time</th>
+                                    <th>Examiner</th>
+                                    <th>Status</th>
+                                    <th class="text-end">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="b in filteredAdminBookings" :key="b.id">
+                                    <td>#{{ b.id }}</td>
+                                    <td>
+                                        <div class="fw-bold">{{ b.student_name }}</div>
+                                        <small class="text-muted">{{ b.student_email }}</small>
+                                    </td>
+                                    <td>{{ b.examination_name }} ({{ b.course_code }})</td>
+                                    <td>{{ b.exam_date }} ({{ b.start_time }} - {{ b.end_time }})</td>
+                                    <td>{{ b.examiner_name }}</td>
+                                    <td>
+                                        <span :class="getStatusBadgeClass(b.status)">{{ b.status }}</span>
+                                        <span v-if="b.rescheduled_by_admin" class="badge bg-warning text-dark ms-1">Rescheduled</span>
+                                    </td>
+                                    <td class="text-end">
+                                        <template v-if="b.examination_status !== 'Completed' && b.status !== 'Completed'">
+                                            <button v-if="b.status === 'Booked'" class="btn btn-outline-warning btn-sm me-1" @click="openRescheduleModal(b)">Reschedule</button>
+                                            <button class="btn btn-outline-dark btn-sm" @click="openReassignExaminerModal(b)">Reassign Examiner</button>
+                                        </template>
+                                        <span v-else class="badge bg-secondary">Completed</span>
+                                    </td>
+                                </tr>
+                                <tr v-if="filteredAdminBookings.length === 0">
+                                    <td colspan="7" class="text-center text-muted py-3">No bookings found.</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -526,7 +598,52 @@
                     </div>
                 </div>
 
+                <!-- 7. History View -->
+                <div id="history-section" v-if="adminSubTab === 'all' || adminSubTab === 'history'" class="card border mb-4">
+                    <div class="card-header bg-white py-3">
+                        <h5 class="mb-0 fw-bold text-dark">Historical Examination Data & Evaluations</h5>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Student</th>
+                                    <th>Examination</th>
+                                    <th>Date</th>
+                                    <th>Examiner</th>
+                                    <th>Evaluation Status</th>
+                                    <th>Marks</th>
+                                    <th>Remarks</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="h in filteredAdminHistory" :key="h.id">
+                                    <td>#{{ h.id }}</td>
+                                    <td class="fw-bold">{{ h.student_name }}</td>
+                                    <td>{{ h.examination_name }}</td>
+                                    <td>{{ h.exam_date }}</td>
+                                    <td>{{ h.examiner_name }}</td>
+                                    <td>
+                                        <span :class="h.is_evaluated ? 'badge bg-success' : 'badge bg-warning text-dark'">
+                                            {{ h.is_evaluated ? 'Evaluated' : 'Pending' }}
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <span v-if="h.is_evaluated" class="fw-bold text-success">{{ h.evaluation_marks }}</span>
+                                        <span v-else class="text-muted">-</span>
+                                    </td>
+                                    <td class="small text-muted">{{ h.evaluation_remarks || '-' }}</td>
+                                </tr>
+                                <tr v-if="filteredAdminHistory.length === 0">
+                                    <td colspan="8" class="text-center text-muted py-3">No history records found.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
+
             <!-- ========================================== -->
             <!-- EXAMINER DASHBOARD                         -->
             <!-- ========================================== -->
@@ -744,6 +861,9 @@
                     <li class="nav-item">
                         <button class="nav-link" :class="{active: studentSubTab === 'bookings'}" @click="studentSubTab = 'bookings'">My Bookings ({{ studentBookingsList.length }})</button>
                     </li>
+                    <li class="nav-item">
+                        <button class="nav-link" :class="{active: studentSubTab === 'results'}" @click="studentSubTab = 'results'">Results & Feedback ({{ studentResultsList.length }})</button>
+                    </li>
                 </ul>
 
                 <!-- 1. Overview -->
@@ -937,7 +1057,48 @@
                     </div>
                 </div>
 
+                <!-- 4. Results & Feedback -->
+                <div id="student-results-section" v-if="studentSubTab === 'all' || studentSubTab === 'results'" class="card border mb-4">
+                    <div class="card-header bg-white py-3">
+                        <h5 class="mb-0 fw-bold text-dark">Published Results & Feedback</h5>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Booking ID</th>
+                                    <th>Course</th>
+                                    <th>Examination</th>
+                                    <th>Date</th>
+                                    <th>Total Marks</th>
+                                    <th>Remarks</th>
+                                    <th>Rubric Breakdown</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="r in filteredStudentResultsList" :key="r.booking_id">
+                                    <td>#{{ r.booking_id }}</td>
+                                    <td><span class="badge bg-secondary">{{ r.course_code }}</span></td>
+                                    <td class="fw-bold">{{ r.examination_name }}</td>
+                                    <td>{{ r.exam_date }}</td>
+                                    <td><span class="fw-bold text-success fs-6">{{ r.marks_obtained }} / {{ r.max_marks }}</span></td>
+                                    <td class="small">{{ r.remarks || 'No remarks provided.' }}</td>
+                                    <td>
+                                        <div v-for="rb in r.rubric_breakdown" :key="rb.id" class="small">
+                                            {{ rb.criterion_name }}: <strong>{{ rb.marks_awarded }}</strong>/{{ rb.max_marks }}
+                                        </div>
+                                    </td>
+                                </tr>
+                                <tr v-if="filteredStudentResultsList.length === 0">
+                                    <td colspan="7" class="text-center text-muted py-3">No published results available yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
+        </main>
+
         <!-- ========================================== -->
         <!-- MODALS                                     -->
         <!-- ========================================== -->
@@ -1482,6 +1643,71 @@
                 </div>
             </div>
         </div>
+        <!-- 10. Reschedule Booking Modal (Admin side) -->
+        <div class="modal fade" id="rescheduleModal" tabindex="-1">
+            <div class="modal-dialog">
+                <div class="modal-content">
+                    <div class="modal-header bg-white text-dark border-bottom">
+                        <h5 class="modal-title fw-bold">Reschedule Booking #{{ rescheduleTarget?.id }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <form @submit.prevent="submitReschedule">
+                        <div class="modal-body">
+                            <p><strong>Student:</strong> {{ rescheduleTarget?.student_name }}</p>
+                            <p><strong>Current Slot:</strong> {{ rescheduleTarget?.exam_date }} at {{ rescheduleTarget?.start_time }}</p>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Select New Available Slot:</label>
+                                <select class="form-select" v-model="newRescheduleSlotId" required>
+                                    <option value="" disabled>Choose a slot</option>
+                                    <option v-for="s in availableRescheduleSlots" :key="s.id" :value="s.id">
+                                        {{ s.date }} ({{ s.start_time }}-{{ s.end_time }}) - Examiner: {{ s.examiner_name }} ({{ s.available_seats }} free seats)
+                                    </option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-warning fw-bold">Confirm Reschedule</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- 11. Reassign Examiner Modal (Admin side) -->
+        <div class="modal fade" id="reassignModal" tabindex="-1">
+            <div class="modal-dialog">
+                <div class="modal-content">
+                    <div class="modal-header bg-white text-dark border-bottom">
+                        <h5 class="modal-title fw-bold">Reassign Examiner for Slot #{{ reassignTarget?.slot_id || reassignTarget?.id }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <form @submit.prevent="submitReassignExaminer">
+                        <div class="modal-body">
+                            <p><strong>Examination:</strong> {{ reassignTarget?.examination_name }}</p>
+                            <p><strong>Current Examiner:</strong> {{ reassignTarget?.examiner_name }}</p>
+                            <div class="mb-3">
+                                <label class="form-label fw-bold">Select Active Faculty ({{ targetReassignDepartment || 'Same Department' }} Only):</label>
+                                <select class="form-select" v-model="reassignNewExaminerId" required>
+                                    <option value="" disabled>Choose a {{ targetReassignDepartment }} faculty member</option>
+                                    <option v-for="ex in eligibleExaminersForReassign" :key="ex.id" :value="ex.id">
+                                        {{ ex.name }} ({{ ex.department }})
+                                    </option>
+                                </select>
+                                <div v-if="eligibleExaminersForReassign.length === 0" class="text-danger small mt-2">
+                                    No other active faculty available in {{ targetReassignDepartment }} department.
+                                </div>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                            <button type="submit" class="btn btn-dark fw-bold">Confirm Reassignment</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
         <!-- Admin Slot Reschedule Modal -->
     <div class="modal fade" id="adminSlotRescheduleModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog">

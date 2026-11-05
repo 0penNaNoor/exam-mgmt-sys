@@ -470,6 +470,19 @@ def create_app(config_class=DevelopmentConfig):
         db.session.commit()
         return jsonify({'message': f'Examination status updated to {new_status}.', 'examination': exam.to_dict()}), 200
 
+    @app.route('/api/examinations/<int:exam_id>/publish-results', methods=['POST'])
+    @roles_required('admin')
+    def publish_results(exam_id):
+        exam = Examination.query.get_or_404(exam_id)
+        data = request.get_json() or {}
+        publish = data.get('publish', True)
+        exam.results_published = publish
+        db.session.commit()
+        return jsonify({
+            'message': f"Results {'published' if publish else 'unpublished'} successfully.",
+            'examination': exam.to_dict()
+        }), 200
+
     @app.route('/api/examinations/<int:exam_id>/rubrics', methods=['GET'])
     @login_required
     def get_rubrics(exam_id):
@@ -564,11 +577,104 @@ def create_app(config_class=DevelopmentConfig):
         db.session.commit()
         return jsonify({'message': 'Slot date and time rescheduled successfully.', 'slot': slot.to_dict()}), 200
 
+    @app.route('/api/admin/bookings', methods=['GET'])
+    @roles_required('admin')
+    def admin_bookings():
+        exam_id = request.args.get('exam_id', type=int)
+        student_id = request.args.get('student_id', type=int)
+        query = Booking.query.join(ExaminationSlot)
+        if exam_id:
+            query = query.filter(ExaminationSlot.examination_id == exam_id)
+        if student_id:
+            query = query.filter(Booking.student_id == student_id)
+        bookings = query.order_by(Booking.booking_date.desc()).all()
+        return jsonify({'bookings': [b.to_dict() for b in bookings]}), 200
+
+    @app.route('/api/admin/bookings/<int:booking_id>/reschedule', methods=['POST'])
+    @roles_required('admin')
+    def reschedule_booking(booking_id):
+        booking = Booking.query.get_or_404(booking_id)
+
+        # Check if booking or examination is completed
+        if (booking.slot and booking.slot.examination and booking.slot.examination.status == 'Completed') or booking.status == 'Completed':
+            return jsonify({'error': 'Cannot reschedule a completed booking or examination.'}), 400
+        data = request.get_json() or {}
+        new_slot_id = data.get('new_slot_id')
+
+        if not new_slot_id:
+            return jsonify({'error': 'New slot ID is required.'}), 400
+
+        new_slot = ExaminationSlot.query.get_or_404(new_slot_id)
+        if new_slot.examination_id != booking.slot.examination_id:
+            return jsonify({'error': 'New slot must belong to the same examination.'}), 400
+
+        # Enforce faculty belongs to same department
+        course_dept = booking.slot.examination.course.department if (booking.slot and booking.slot.examination and booking.slot.examination.course) else None
+        if course_dept and new_slot.examiner and new_slot.examiner.department:
+            if not depts_match(course_dept, new_slot.examiner.department):
+                return jsonify({'error': f'Cannot reschedule to a slot with faculty from {new_slot.examiner.department}. This exam belongs to {course_dept}.'}), 400
+
+        if new_slot.available_seats <= 0:
+            return jsonify({'error': 'Selected new slot has no available capacity.'}), 400
+
+        old_slot = booking.slot
+        old_slot.available_seats += 1
+        old_slot.update_status()
+
+        new_slot.available_seats -= 1
+        new_slot.update_status()
+
+        booking.slot_id = new_slot.id
+        booking.rescheduled_by_admin = True
+        booking.status = 'Booked'
+
+        db.session.commit()
+
+        return jsonify({'message': 'Booking rescheduled successfully.', 'booking': booking.to_dict()}), 200
+
+    @app.route('/api/admin/slots/<int:slot_id>/reassign-examiner', methods=['POST'])
+    @roles_required('admin')
+    def reassign_examiner(slot_id):
+        slot = ExaminationSlot.query.get_or_404(slot_id)
+        data = request.get_json() or {}
+        new_examiner_id = data.get('new_examiner_id')
+
+        # Check if examination is already completed
+        if (slot.examination and slot.examination.status == 'Completed') or slot.status == 'Completed':
+            return jsonify({'error': 'Cannot reassign examiner for a completed examination.'}), 400
+
+        new_examiner = User.query.filter_by(id=new_examiner_id, role='examiner', is_active=True).first()
+        if not new_examiner:
+            return jsonify({'error': 'Active examiner not found.'}), 404
+
+        # Enforce same-department faculty reassign
+        course_dept = slot.examination.course.department if (slot.examination and slot.examination.course) else None
+        if not course_dept and slot.examiner and slot.examiner.department:
+            course_dept = slot.examiner.department
+        if course_dept and new_examiner.department:
+            if not depts_match(course_dept, new_examiner.department):
+                return jsonify({'error': f'Examiner {new_examiner.name} ({new_examiner.department}) cannot be assigned to {course_dept} examination.'}), 400
+
+        slot.examiner_id = new_examiner.id
+        if slot.examination and new_examiner not in slot.examination.assigned_examiners:
+            slot.examination.assigned_examiners.append(new_examiner)
+
+        db.session.commit()
+
+        return jsonify({'message': f'Examiner reassigned to {new_examiner.name}.', 'slot': slot.to_dict()}), 200
+
     @app.route('/api/admin/students', methods=['GET'])
     @roles_required('admin')
     def admin_students():
         students = User.query.filter_by(role='student').order_by(User.name).all()
         return jsonify({'students': [s.to_dict() for s in students]}), 200
+
+    @app.route('/api/admin/history', methods=['GET'])
+    @roles_required('admin')
+    def admin_history():
+        """Comprehensive historical view of all examinations, bookings, evaluations."""
+        bookings = Booking.query.order_by(Booking.booking_date.desc()).all()
+        return jsonify({'history': [b.to_dict() for b in bookings]}), 200
 
     @app.route('/api/examiner/dashboard', methods=['GET'])
     @roles_required('examiner')
@@ -886,6 +992,25 @@ def create_app(config_class=DevelopmentConfig):
                     'error': f'You are not eligible to book this examination. Course is restricted to {course_dept} students (Your registered department is {user.department}).'
                 }), 403
 
+        existing_booking = (
+            Booking.query
+            .join(ExaminationSlot)
+            .filter(
+                Booking.student_id == user.id,
+                ExaminationSlot.examination_id == exam.id,
+                Booking.status == 'Booked'
+            )
+            .first()
+        )
+        if existing_booking:
+            return jsonify({
+                'error': f'You have already booked a slot for {exam.name}. Duplicate bookings are not allowed.'
+            }), 409
+
+        if slot.available_seats <= 0:
+            slot.status = 'Full'
+            db.session.commit()
+            return jsonify({'error': 'This examination slot is full.'}), 400
 
         slot.available_seats -= 1
         slot.update_status()
@@ -941,6 +1066,40 @@ def create_app(config_class=DevelopmentConfig):
             .all()
         )
         return jsonify({'bookings': [b.to_dict() for b in bookings]}), 200
+
+    @app.route('/api/student/results', methods=['GET'])
+    @roles_required('student')
+    def student_results():
+        """View published examination results and feedback."""
+        user = g.current_user
+        bookings = (
+            Booking.query
+            .filter_by(student_id=user.id)
+            .order_by(Booking.booking_date.desc())
+            .all()
+        )
+
+        published = []
+        for b in bookings:
+            exam = b.slot.examination if b.slot else None
+            if exam and exam.results_published and b.evaluation:
+                published.append({
+                    'booking_id': b.id,
+                    'examination_id': exam.id,
+                    'examination_name': exam.name,
+                    'course_code': exam.course.course_code if exam.course else '',
+                    'course_name': exam.course.name if exam.course else '',
+                    'exam_date': b.slot.date.strftime('%Y-%m-%d') if b.slot and b.slot.date else '',
+                    'examiner_name': b.slot.examiner.name if b.slot and b.slot.examiner else '',
+                    'max_marks': exam.max_marks,
+                    'marks_obtained': b.evaluation.total_marks,
+                    'percentage': round((b.evaluation.total_marks / exam.max_marks) * 100, 2) if exam.max_marks else 0,
+                    'remarks': b.evaluation.remarks,
+                    'evaluation_date': b.evaluation.evaluation_date.strftime('%Y-%m-%d %H:%M:%S') if b.evaluation.evaluation_date else '',
+                    'rubric_breakdown': [rs.to_dict() for rs in b.evaluation.rubric_scores]
+                })
+
+        return jsonify({'results': published}), 200
 
     @app.route('/api/student/profile', methods=['GET'])
     @roles_required('student')

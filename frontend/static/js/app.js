@@ -12,6 +12,7 @@ createApp({
             adminSubTab: 'all',
             examinerSubTab: 'all',
             studentSubTab: 'all',
+
             globalSearch: '',
             searchDropdownOpen: false,
 
@@ -23,8 +24,11 @@ createApp({
             courses: [],
             examinations: [],
             examiners: [],
+            adminBookings: [],
             adminSlotsList: [],
+            adminHistory: [],
             adminStudents: [],
+            selectedExamFilter: null,
             adminSlotExamFilter: null,
 
             courseForm: { id: null, course_code: '', name: '', description: '', department: '', isActive: true },
@@ -50,6 +54,13 @@ createApp({
             examinerSubmitting: false,
             examinerForm: { id: null, name: '', email: '', password: '', phone: '', department: '', is_active: true },
             
+            rescheduleTarget: null,
+            availableRescheduleSlots: [],
+            newRescheduleSlotId: '',
+
+            reassignTarget: null,
+            reassignNewExaminerId: '',
+
             selectedExaminerForSlots: null,
             selectedExaminerSlotsList: [],
 
@@ -84,6 +95,37 @@ createApp({
     },
 
     computed: {
+        targetReassignDepartment() {
+            if (!this.reassignTarget) return '';
+            if (this.reassignTarget.course_department) return this.reassignTarget.course_department;
+            const examId = this.reassignTarget.examination_id;
+            const examName = this.reassignTarget.examination_name;
+            const exam = this.examinations.find(e => (examId && e.id === examId) || (examName && e.name === examName));
+            if (exam) {
+                if (exam.course_department) return exam.course_department;
+                const c = this.courses.find(course => course.id === exam.course_id || course.course_code === exam.course_code);
+                if (c && c.department) return c.department;
+            }
+            if (this.reassignTarget.course_code) {
+                const c = this.courses.find(course => course.course_code === this.reassignTarget.course_code);
+                if (c && c.department) return c.department;
+            }
+            if (this.reassignTarget.examiner_id) {
+                const ex = this.examiners.find(e => e.id === this.reassignTarget.examiner_id);
+                if (ex && ex.department) return ex.department;
+            }
+            return '';
+        },
+        eligibleExaminersForReassign() {
+            if (!this.reassignTarget) return [];
+            const targetDept = (this.targetReassignDepartment || '').trim().toUpperCase();
+            if (!targetDept) return [];
+            return this.examiners.filter(ex => {
+                if (!ex.is_active || !ex.department) return false;
+                if (this.reassignTarget.examiner_id && ex.id === this.reassignTarget.examiner_id) return false;
+                return this.matchDept(ex.department, targetDept);
+            });
+        },
         filteredAdminStudents() {
             if (!this.globalSearch) return this.adminStudents;
             const q = this.globalSearch.toLowerCase();
@@ -142,6 +184,19 @@ createApp({
                 (e.department && e.department.toLowerCase().includes(q))
             );
         },
+        filteredAdminBookings() {
+            let list = this.adminBookings;
+            if (this.selectedExamFilter) {
+                list = list.filter(b => b.examination_id === this.selectedExamFilter);
+            }
+            if (!this.globalSearch) return list;
+            const q = this.globalSearch.toLowerCase();
+            return list.filter(b => 
+                (b.student_name && b.student_name.toLowerCase().includes(q)) || 
+                (b.examination_name && b.examination_name.toLowerCase().includes(q)) ||
+                (b.examiner_name && b.examiner_name.toLowerCase().includes(q))
+            );
+        },
         filteredAdminSlots() {
             let list = this.adminSlotsList.filter(s => {
                 if (s.examination_status === 'Completed' || s.status === 'Completed') return false;
@@ -158,6 +213,15 @@ createApp({
                 (s.examination_name && s.examination_name.toLowerCase().includes(q)) ||
                 (s.course_code && s.course_code.toLowerCase().includes(q)) ||
                 (s.date && s.date.includes(q))
+            );
+        },
+        filteredAdminHistory() {
+            if (!this.globalSearch) return this.adminHistory;
+            const q = this.globalSearch.toLowerCase();
+            return this.adminHistory.filter(h => 
+                (h.student_name && h.student_name.toLowerCase().includes(q)) || 
+                (h.examination_name && h.examination_name.toLowerCase().includes(q)) ||
+                (h.examiner_name && h.examiner_name.toLowerCase().includes(q))
             );
         },
         filteredExaminerAssignedExams() {
@@ -341,6 +405,21 @@ createApp({
                             subtitle: `Date: ${b.slot_date || b.booking_date} | Examiner: ${b.examiner_name} | Status: ${b.status}`,
                             item: b,
                             category: 'student_booking'
+                        });
+                    }
+                }
+            } else if (this.currentUser && this.currentUser.role === 'admin' && this.adminBookings) {
+                for (const b of this.adminBookings) {
+                    if ((b.student_name && b.student_name.toLowerCase().includes(q)) ||
+                        (b.examination_name && b.examination_name.toLowerCase().includes(q)) ||
+                        (b.examiner_name && b.examiner_name.toLowerCase().includes(q))) {
+                        results.push({
+                            type: 'Booking',
+                            badgeClass: 'badge bg-warning text-dark',
+                            title: `Booking #${b.id}: ${b.student_name}`,
+                            subtitle: `Exam: ${b.examination_name} | Examiner: ${b.examiner_name} | Status: ${b.status}`,
+                            item: b,
+                            category: 'admin_booking'
                         });
                     }
                 }
@@ -643,6 +722,7 @@ createApp({
                 this.fetchStudentDashboard();
                 this.fetchStudentExams();
                 this.fetchStudentBookings();
+                this.fetchStudentResults();
             }
         },
 
@@ -675,12 +755,28 @@ createApp({
             } catch (e) {}
         },
 
+        async fetchAdminBookings() {
+            try {
+                let url = '/api/admin/bookings';
+                if (this.selectedExamFilter) url += `?exam_id=${this.selectedExamFilter}`;
+                const res = await this.apiFetch(url);
+                this.adminBookings = res.bookings || [];
+            } catch (e) {}
+        },
+
         async fetchAdminSlots() {
             try {
                 let url = '/api/admin/slots';
                 if (this.adminSlotExamFilter) url += `?exam_id=${this.adminSlotExamFilter}`;
                 const res = await this.apiFetch(url);
                 this.adminSlotsList = res.slots || [];
+            } catch (e) {}
+        },
+
+        async fetchAdminHistory() {
+            try {
+                const res = await this.apiFetch('/api/admin/history');
+                this.adminHistory = res.history || [];
             } catch (e) {}
         },
 
@@ -795,6 +891,18 @@ createApp({
                 await this.fetchExaminations();
                 await this.fetchAdminStats();
                 this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        async togglePublishResults(e) {
+            const newPublish = !e.results_published;
+            try {
+                await this.apiFetch(`/api/examinations/${e.id}/publish-results`, {
+                    method: 'POST',
+                    body: { publish: newPublish }
+                });
+                this.showAlert(`Results for ${e.name} are now ${newPublish ? 'Published' : 'Unpublished'}.`);
+                await this.fetchExaminations();
             } catch (e) {}
         },
 
@@ -917,6 +1025,62 @@ createApp({
             this.selectedExaminerSlotsList = this.adminSlotsList.filter(s => s.examiner_id === ex.id);
             this.getModal('examinerSlotsModal')?.show();
         },
+
+        async openRescheduleModal(booking) {
+            this.rescheduleTarget = booking;
+            this.newRescheduleSlotId = '';
+            try {
+                const res = await this.apiFetch(`/api/student/examinations/${booking.examination_id}/slots`);
+                const targetDept = booking.course_department || '';
+                this.availableRescheduleSlots = (res.slots || []).filter(s => {
+                    if (s.available_seats <= 0 || s.id === booking.slot_id) return false;
+                    if (s.status === 'Completed' || s.examination_status === 'Completed') return false;
+                    if (targetDept && s.examiner_department) {
+                        return this.matchDept(s.examiner_department, targetDept);
+                    }
+                    return true;
+                });
+                this.getModal('rescheduleModal')?.show();
+            } catch (e) {}
+        },
+
+        async submitReschedule() {
+            if (!this.rescheduleTarget || !this.newRescheduleSlotId) return;
+            try {
+                await this.apiFetch(`/api/admin/bookings/${this.rescheduleTarget.id}/reschedule`, {
+                    method: 'POST',
+                    body: { new_slot_id: this.newRescheduleSlotId }
+                });
+                this.showAlert('Booking rescheduled successfully.');
+                this.getModal('rescheduleModal')?.hide();
+                await this.fetchAdminBookings();
+                await this.fetchAdminSlots();
+                await this.fetchAdminStats();
+                this.fetchAdminStudents();
+            } catch (e) {}
+        },
+
+        openReassignExaminerModal(target) {
+            this.reassignTarget = target;
+            this.reassignNewExaminerId = '';
+            this.getModal('reassignModal')?.show();
+        },
+
+        async submitReassignExaminer() {
+            if (!this.reassignTarget || !this.reassignNewExaminerId) return;
+            const slotId = this.reassignTarget.slot_id || this.reassignTarget.id;
+            try {
+                await this.apiFetch(`/api/admin/slots/${slotId}/reassign-examiner`, {
+                    method: 'POST',
+                    body: { new_examiner_id: this.reassignNewExaminerId }
+                });
+                this.showAlert('Examiner reassigned successfully.');
+                this.getModal('reassignModal')?.hide();
+                await this.fetchAdminBookings();
+                await this.fetchAdminSlots();
+            } catch (e) {}
+        },
+
         // --- Examiner Functions ---
         async fetchExaminerDashboard() {
             try {
@@ -1083,6 +1247,13 @@ createApp({
             try {
                 const res = await this.apiFetch('/api/student/bookings');
                 this.studentBookingsList = res.bookings || [];
+            } catch (e) {}
+        },
+
+        async fetchStudentResults() {
+            try {
+                const res = await this.apiFetch('/api/student/results');
+                this.studentResultsList = res.results || [];
             } catch (e) {}
         },
 
