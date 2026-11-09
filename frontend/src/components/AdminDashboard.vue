@@ -2,6 +2,10 @@
   <div>
     <div class="d-flex justify-content-between align-items-center mb-4">
       <h3 class="fw-bold mb-0 text-dark">Admin Dashboard</h3>
+      <div class="btn-group">
+        <button class="btn btn-outline-dark btn-sm" @click="$emit('trigger-reminders')">Trigger Daily Reminders</button>
+        <button class="btn btn-outline-success btn-sm" @click="$emit('trigger-monthly-report')">Generate Monthly Report</button>
+      </div>
     </div>
 
     <div class="row g-3 mb-4">

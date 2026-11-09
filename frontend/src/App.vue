@@ -53,6 +53,7 @@ export default {
       alertMessage: '',
       alertType: 'secondary',
       loading: false,
+      exportLoading: false,
       stats: {},
       examinerStats: {},
       studentStats: {}

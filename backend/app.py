@@ -21,6 +21,7 @@ def depts_match(d1, d2):
     return False
 
 import os
+import uuid
 from datetime import datetime, date
 from flask import Flask, render_template, request, jsonify, send_from_directory, g
 from flask_cors import CORS
@@ -1121,6 +1122,148 @@ def create_app(config_class=DevelopmentConfig):
 
         db.session.commit()
         return jsonify({'message': 'Profile updated successfully.', 'profile': user.to_dict()}), 200
+
+    @app.route('/api/student/export', methods=['POST'])
+    @app.route('/api/student/export-csv', methods=['POST'])
+    @roles_required('student')
+    def trigger_export():
+        user = g.current_user
+        data = request.get_json(silent=True) or {}
+        file_format = data.get('format', 'csv').lower()
+        if file_format not in ['csv', 'html', 'pdf']:
+            file_format = 'csv'
+
+        task_uuid = str(uuid.uuid4())
+        export_rec = ExportTask(
+            task_id=task_uuid,
+            student_id=user.id,
+            file_format=file_format,
+            status='pending'
+        )
+        db.session.add(export_rec)
+        db.session.commit()
+
+        from tasks import export_student_history_task
+        try:
+            export_student_history_task.delay(user.id, task_uuid, file_format)
+            return jsonify({
+                'message': f'Examination history export ({file_format.upper()}) job queued.',
+                'task_id': task_uuid,
+                'file_format': file_format,
+                'status': 'pending'
+            }), 202
+        except Exception:
+            res = export_student_history_task(user.id, task_uuid, file_format)
+            return jsonify({
+                'message': f'Examination history export ({file_format.upper()}) generated.',
+                'task_id': task_uuid,
+                'file_format': file_format,
+                'status': 'completed',
+                'download_url': res.get('download_url')
+            }), 200
+
+    @app.route('/api/student/export-status/<task_id>', methods=['GET'])
+    @roles_required('student')
+    def get_export_status(task_id):
+        user = g.current_user
+        task_rec = ExportTask.query.filter_by(task_id=task_id).first_or_404()
+        if task_rec.student_id != user.id and user.role != 'admin':
+            return jsonify({'error': 'Unauthorized to access this export task.'}), 403
+
+        download_url = f"/api/student/download/{task_rec.file_name}" if task_rec.file_name else None
+        return jsonify({
+            'task_id': task_rec.task_id,
+            'status': task_rec.status,
+            'file_name': task_rec.file_name,
+            'file_format': getattr(task_rec, 'file_format', 'csv'),
+            'download_url': download_url,
+            'created_at': task_rec.created_at.strftime('%Y-%m-%d %H:%M:%S') if task_rec.created_at else '',
+            'completed_at': task_rec.completed_at.strftime('%Y-%m-%d %H:%M:%S') if task_rec.completed_at else None
+        }), 200
+
+    @app.route('/api/student/export-csv-direct', methods=['GET'])
+    @roles_required('student')
+    def export_csv_direct():
+        import io, csv
+        from flask import Response
+        user = g.current_user
+
+        bookings = (
+            Booking.query
+            .filter_by(student_id=user.id)
+            .order_by(Booking.booking_date.desc())
+            .all()
+        )
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            'Student ID', 'Examination Name', 'Course',
+            'Examination Date', 'Examiner', 'Marks Obtained', 'Booking Status'
+        ])
+        for b in bookings:
+            slot = b.slot
+            exam = slot.examination if slot else None
+            course = exam.course if exam else None
+            examiner = slot.examiner if slot else None
+            evaluation = b.evaluation
+
+            exam_name = exam.name if exam else 'N/A'
+            course_name = f"{course.course_code} - {course.name}" if course else 'N/A'
+            exam_date = slot.date.strftime('%Y-%m-%d') if slot and slot.date else 'N/A'
+            examiner_name = examiner.name if examiner else 'N/A'
+
+            if evaluation and exam and exam.results_published:
+                marks_obtained = f"{evaluation.total_marks}/{exam.max_marks}"
+            elif evaluation:
+                marks_obtained = 'Under Review'
+            else:
+                marks_obtained = 'N/A'
+
+            writer.writerow([
+                user.id, exam_name, course_name,
+                exam_date, examiner_name, marks_obtained, b.status
+            ])
+
+        output.seek(0)
+        filename = f"student_{user.id}_exam_history_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+        return Response(
+            output.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"}
+        )
+
+    @app.route('/api/student/download/<path:filename>', methods=['GET'])
+    @app.route('/api/student/download-csv/<path:filename>', methods=['GET'])
+    def download_export_file(filename):
+        token = request.args.get('token')
+        user = None
+        if token:
+            from auth import decode_auth_token
+            payload = decode_auth_token(token)
+            if payload:
+                user = User.query.get(payload.get('user_id'))
+        if not user:
+            user = get_current_user()
+
+        if user:
+            task_rec = ExportTask.query.filter_by(file_name=filename).first()
+            if task_rec and task_rec.student_id != user.id and user.role != 'admin':
+                return jsonify({'error': 'Unauthorized to download this file.'}), 403
+        return send_from_directory(Config.EXPORT_DIR, filename, as_attachment=True)
+
+    @app.route('/api/tasks/run-reminders', methods=['POST'])
+    @roles_required('admin')
+    def trigger_reminders_manual():
+        from tasks import send_daily_reminders_task
+        result = send_daily_reminders_task()
+        return jsonify({'message': 'Daily reminders task triggered.', 'result': result}), 200
+
+    @app.route('/api/tasks/run-monthly-report', methods=['POST'])
+    @roles_required('admin')
+    def trigger_monthly_report_manual():
+        from tasks import send_monthly_report_task
+        result = send_monthly_report_task()
+        return jsonify({'message': 'Monthly examination report task triggered.', 'result': result}), 200
 
     return app
 

@@ -29,6 +29,7 @@ class User(db.Model):
     student_bookings = db.relationship('Booking', back_populates='student', foreign_keys='Booking.student_id', cascade='all, delete-orphan')
     examiner_evaluations = db.relationship('Evaluation', back_populates='examiner', foreign_keys='Evaluation.examiner_id', cascade='all, delete-orphan')
     student_evaluations = db.relationship('Evaluation', back_populates='student', foreign_keys='Evaluation.student_id', cascade='all, delete-orphan')
+    export_tasks = db.relationship('ExportTask', back_populates='student', cascade='all, delete-orphan')
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -370,4 +371,38 @@ class RubricScore(db.Model):
             'max_marks': self.rubric.max_marks if self.rubric else 0,
             'weightage': self.rubric.weightage if self.rubric else 1.0,
             'marks_awarded': self.marks_awarded
+        }
+
+class DailyReminderLog(db.Model):
+    __tablename__ = 'daily_reminder_logs'
+
+    id = db.Column(db.Integer, primary_key=True)
+    booking_id = db.Column(db.Integer, db.ForeignKey('bookings.id', ondelete='CASCADE'), nullable=False)
+    reminder_date = db.Column(db.String(10), nullable=False)
+    sent_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+class ExportTask(db.Model):
+    __tablename__ = 'export_tasks'
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    student_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    status = db.Column(db.String(20), default='pending', nullable=False)
+    file_name = db.Column(db.String(120), nullable=True)
+    file_format = db.Column(db.String(10), default='csv', nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = db.Column(db.DateTime, nullable=True)
+
+    student = db.relationship('User', back_populates='export_tasks')
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'task_id': self.task_id,
+            'student_id': self.student_id,
+            'status': self.status,
+            'file_name': self.file_name,
+            'file_format': self.file_format,
+            'created_at': self.created_at.strftime('%Y-%m-%d %H:%M:%S') if self.created_at else '',
+            'completed_at': self.completed_at.strftime('%Y-%m-%d %H:%M:%S') if self.completed_at else None
         }

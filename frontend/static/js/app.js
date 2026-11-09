@@ -83,6 +83,8 @@ createApp({
             selectedExamForSlots: null,
             examSlotsForStudent: [],
             profileForm: { name: '', email: '', phone: '', department: '' },
+            exportLoading: false,
+
             // Student filtering
             studentCourseFilter: '',
             studentStatusFilter: '',
@@ -1081,6 +1083,26 @@ createApp({
             } catch (e) {}
         },
 
+        async runDailyReminders() {
+            this.loading = true;
+            try {
+                const res = await this.apiFetch('/api/tasks/run-reminders', { method: 'POST' });
+                this.showAlert(`Reminders completed: ${res.result?.reminders_sent || 0} reminders sent.`);
+            } catch (e) {} finally {
+                this.loading = false;
+            }
+        },
+
+        async runMonthlyReport() {
+            this.loading = true;
+            try {
+                await this.apiFetch('/api/tasks/run-monthly-report', { method: 'POST' });
+                this.showAlert('Monthly report generated and emailed to Administrator.');
+            } catch (e) {} finally {
+                this.loading = false;
+            }
+        },
+
         // --- Examiner Functions ---
         async fetchExaminerDashboard() {
             try {
@@ -1318,6 +1340,34 @@ createApp({
                 await this.fetchStudentExams();
                 await this.fetchStudentExams();
             } catch (e) {}
+        },
+
+        async triggerCsvExport() {
+            this.exportLoading = true;
+            try {
+                const headers = {};
+                if (this.authToken) {
+                    headers['Authorization'] = `Bearer ${this.authToken}`;
+                }
+                const response = await fetch('/api/student/export-csv-direct', { headers });
+                if (!response.ok) {
+                    throw new Error('Failed to download CSV export');
+                }
+                const blob = await response.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `student_${this.currentUser.id}_exam_history_${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+                this.showAlert('Examination history successfully exported as CSV!', 'success');
+            } catch (err) {
+                this.showAlert(err.message || 'CSV export failed. Please try again.', 'danger');
+            } finally {
+                this.exportLoading = false;
+            }
         },
 
         renderCharts() {
