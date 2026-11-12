@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, g
 from datetime import datetime, date
 from models import db, User, Examination, ExaminationSlot, Booking, Evaluation, ExportTask
 from auth import roles_required
+from cache import cache
 
 student_bp = Blueprint('student_bp', __name__)
 

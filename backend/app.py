@@ -35,6 +35,8 @@ from auth import (
     generate_auth_token, get_current_user, login_required, roles_required
 )
 from email_service import send_examiner_credentials
+import cache
+
 def create_app(config_class=DevelopmentConfig):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(base_dir) if os.path.exists(os.path.join(os.path.dirname(base_dir), 'frontend')) else base_dir
@@ -201,6 +203,7 @@ def create_app(config_class=DevelopmentConfig):
         )
         db.session.add(course)
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({'message': 'Course created successfully.', 'course': course.to_dict()}), 201
 
     @app.route('/api/courses/<int:course_id>', methods=['PUT'])
@@ -226,6 +229,7 @@ def create_app(config_class=DevelopmentConfig):
             course.status = data.get('status', 'active')
 
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({'message': 'Course updated successfully.', 'course': course.to_dict()}), 200
 
     @app.route('/api/courses/<int:course_id>', methods=['DELETE'])
@@ -234,6 +238,7 @@ def create_app(config_class=DevelopmentConfig):
         course = Course.query.get_or_404(course_id)
         db.session.delete(course)
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({'message': 'Course deleted successfully.'}), 200
 
     @app.route('/api/examiners', methods=['GET'])
@@ -283,6 +288,7 @@ def create_app(config_class=DevelopmentConfig):
         db.session.add(profile)
         db.session.commit()
 
+        cache.invalidate_exam_cache()
         send_examiner_credentials(name, email, password)
 
         return jsonify({'message': 'Examiner created and credentials sent.', 'examiner': examiner.to_dict()}), 201
@@ -313,6 +319,7 @@ def create_app(config_class=DevelopmentConfig):
             examiner.examiner_profile.contact_details = data['contact_details']
 
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({'message': 'Examiner updated successfully.', 'examiner': examiner.to_dict()}), 200
 
     @app.route('/api/examiners/<int:examiner_id>/status', methods=['POST'])
@@ -325,6 +332,7 @@ def create_app(config_class=DevelopmentConfig):
 
         examiner.is_active = not examiner.is_active
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({
             'message': f"Examiner {'activated' if examiner.is_active else 'deactivated'} successfully.",
             'examiner': examiner.to_dict()
@@ -339,20 +347,33 @@ def create_app(config_class=DevelopmentConfig):
 
         examiner.is_active = False
         db.session.commit()
+        cache.invalidate_exam_cache()
         return jsonify({'message': 'Examiner deactivated successfully.', 'examiner': examiner.to_dict()}), 200
 
     @app.route('/api/examinations', methods=['GET'])
     @login_required
     def get_examinations():
+        cache_key = "cache:examinations:all"
+        cached = cache.get_cache(cache_key)
+        if cached:
+            return jsonify({'examinations': cached, 'from_cache': True}), 200
+
         exams = Examination.query.order_by(Examination.created_at.desc()).all()
         result = [e.to_dict(include_details=True) for e in exams]
+        cache.set_cache(cache_key, result, timeout=120)
         return jsonify({'examinations': result, 'from_cache': False}), 200
 
     @app.route('/api/examinations/<int:exam_id>', methods=['GET'])
     @login_required
     def get_examination(exam_id):
+        cache_key = f"cache:examinations:{exam_id}"
+        cached = cache.get_cache(cache_key)
+        if cached:
+            return jsonify({'examination': cached, 'from_cache': True}), 200
+
         exam = Examination.query.get_or_404(exam_id)
         result = exam.to_dict(include_details=True)
+        cache.set_cache(cache_key, result, timeout=120)
         return jsonify({'examination': result, 'from_cache': False}), 200
 
     @app.route('/api/examinations', methods=['POST'])
@@ -400,6 +421,7 @@ def create_app(config_class=DevelopmentConfig):
 
         db.session.add(exam)
         db.session.commit()
+        cache.invalidate_exam_cache()
 
         return jsonify({'message': 'Examination created successfully.', 'examination': exam.to_dict(include_details=True)}), 201
 
@@ -447,6 +469,7 @@ def create_app(config_class=DevelopmentConfig):
             exam.assigned_examiners = assigned
 
         db.session.commit()
+        cache.invalidate_exam_cache(exam.id)
         return jsonify({'message': 'Examination updated successfully.', 'examination': exam.to_dict(include_details=True)}), 200
 
     @app.route('/api/examinations/<int:exam_id>', methods=['DELETE'])
@@ -455,6 +478,7 @@ def create_app(config_class=DevelopmentConfig):
         exam = Examination.query.get_or_404(exam_id)
         db.session.delete(exam)
         db.session.commit()
+        cache.invalidate_exam_cache(exam_id)
         return jsonify({'message': 'Examination deleted successfully.'}), 200
 
     @app.route('/api/examinations/<int:exam_id>/status', methods=['POST'])
@@ -469,6 +493,7 @@ def create_app(config_class=DevelopmentConfig):
 
         exam.status = new_status
         db.session.commit()
+        cache.invalidate_exam_cache(exam.id)
         return jsonify({'message': f'Examination status updated to {new_status}.', 'examination': exam.to_dict()}), 200
 
     @app.route('/api/examinations/<int:exam_id>/publish-results', methods=['POST'])
@@ -479,6 +504,7 @@ def create_app(config_class=DevelopmentConfig):
         publish = data.get('publish', True)
         exam.results_published = publish
         db.session.commit()
+        cache.invalidate_exam_cache(exam.id)
         return jsonify({
             'message': f"Results {'published' if publish else 'unpublished'} successfully.",
             'examination': exam.to_dict()
@@ -487,8 +513,14 @@ def create_app(config_class=DevelopmentConfig):
     @app.route('/api/examinations/<int:exam_id>/rubrics', methods=['GET'])
     @login_required
     def get_rubrics(exam_id):
+        cache_key = f"cache:rubrics:{exam_id}"
+        cached = cache.get_cache(cache_key)
+        if cached:
+            return jsonify({'rubrics': cached, 'from_cache': True}), 200
+
         rubrics = ExaminationRubric.query.filter_by(examination_id=exam_id).all()
         result = [r.to_dict() for r in rubrics]
+        cache.set_cache(cache_key, result, timeout=300)
         return jsonify({'rubrics': result, 'from_cache': False}), 200
 
     @app.route('/api/examinations/<int:exam_id>/rubrics', methods=['POST'])
@@ -513,6 +545,7 @@ def create_app(config_class=DevelopmentConfig):
         )
         db.session.add(rubric)
         db.session.commit()
+        cache.invalidate_rubric_cache(exam.id)
 
         return jsonify({'message': 'Rubric criterion added successfully.', 'rubric': rubric.to_dict()}), 201
 
@@ -532,6 +565,7 @@ def create_app(config_class=DevelopmentConfig):
             rubric.description = data['description']
 
         db.session.commit()
+        cache.invalidate_rubric_cache(rubric.examination_id)
         return jsonify({'message': 'Rubric updated successfully.', 'rubric': rubric.to_dict()}), 200
 
     @app.route('/api/rubrics/<int:rubric_id>', methods=['DELETE'])
@@ -541,6 +575,7 @@ def create_app(config_class=DevelopmentConfig):
         exam_id = rubric.examination_id
         db.session.delete(rubric)
         db.session.commit()
+        cache.invalidate_rubric_cache(exam_id)
         return jsonify({'message': 'Rubric criterion deleted.'}), 200
 
     @app.route('/api/admin/slots', methods=['GET'])
@@ -576,6 +611,7 @@ def create_app(config_class=DevelopmentConfig):
             slot.end_time = new_end_time
 
         db.session.commit()
+        cache.invalidate_schedule_cache(slot.examination_id)
         return jsonify({'message': 'Slot date and time rescheduled successfully.', 'slot': slot.to_dict()}), 200
 
     @app.route('/api/admin/bookings', methods=['GET'])
@@ -630,6 +666,7 @@ def create_app(config_class=DevelopmentConfig):
         booking.status = 'Booked'
 
         db.session.commit()
+        cache.invalidate_schedule_cache(booking.slot.examination_id)
 
         return jsonify({'message': 'Booking rescheduled successfully.', 'booking': booking.to_dict()}), 200
 
@@ -661,6 +698,8 @@ def create_app(config_class=DevelopmentConfig):
             slot.examination.assigned_examiners.append(new_examiner)
 
         db.session.commit()
+        cache.invalidate_schedule_cache(slot.examination_id)
+        cache.invalidate_exam_cache()
 
         return jsonify({'message': f'Examiner reassigned to {new_examiner.name}.', 'slot': slot.to_dict()}), 200
 
@@ -753,6 +792,7 @@ def create_app(config_class=DevelopmentConfig):
         )
         db.session.add(slot)
         db.session.commit()
+        cache.invalidate_schedule_cache(exam.id)
 
         return jsonify({'message': 'Slot created successfully.', 'slot': slot.to_dict()}), 201
 
@@ -784,6 +824,7 @@ def create_app(config_class=DevelopmentConfig):
             slot.meeting_link = data['meeting_link']
 
         db.session.commit()
+        cache.invalidate_schedule_cache(slot.examination_id)
         return jsonify({'message': 'Slot updated successfully.', 'slot': slot.to_dict()}), 200
 
     @app.route('/api/examiner/slots/<int:slot_id>', methods=['DELETE'])
@@ -802,6 +843,7 @@ def create_app(config_class=DevelopmentConfig):
         exam_id = slot.examination_id
         db.session.delete(slot)
         db.session.commit()
+        cache.invalidate_schedule_cache(exam_id)
         return jsonify({'message': 'Slot removed successfully.'}), 200
 
     @app.route('/api/examiner/bookings', methods=['GET'])
@@ -925,6 +967,12 @@ def create_app(config_class=DevelopmentConfig):
         search = request.args.get('q', '').strip().lower()
         course_id = request.args.get('course_id', type=int)
 
+        user_dept = (user.department or '').strip() if user else ''
+        cache_key = f"cache:examinations:student_view:{user.id if user else 'guest'}:{user_dept}"
+        if not search and not course_id:
+            cached = cache.get_cache(cache_key)
+            if cached:
+                return jsonify({'examinations': cached, 'from_cache': True}), 200
 
         query = Examination.query.filter(Examination.status.in_(['Booking Open', 'Slot Creation']))
         if course_id:
@@ -952,12 +1000,19 @@ def create_app(config_class=DevelopmentConfig):
             item['course_department'] = course_dept or ''
             result.append(item)
 
+        if not search and not course_id:
+            cache.set_cache(cache_key, result, timeout=60)
 
         return jsonify({'examinations': result, 'from_cache': False}), 200
 
     @app.route('/api/student/examinations/<int:exam_id>/slots', methods=['GET'])
     @login_required
     def get_examination_slots(exam_id):
+        cache_key = f"cache:schedules:{exam_id}"
+        cached = cache.get_cache(cache_key)
+        if cached:
+            return jsonify({'slots': cached, 'from_cache': True}), 200
+
         slots = (
             ExaminationSlot.query
             .filter_by(examination_id=exam_id)
@@ -965,6 +1020,7 @@ def create_app(config_class=DevelopmentConfig):
             .all()
         )
         result = [s.to_dict() for s in slots]
+        cache.set_cache(cache_key, result, timeout=60)
         return jsonify({'slots': result, 'from_cache': False}), 200
 
     @app.route('/api/student/book-slot', methods=['POST'])
@@ -1023,6 +1079,7 @@ def create_app(config_class=DevelopmentConfig):
         )
         db.session.add(booking)
         db.session.commit()
+        cache.invalidate_schedule_cache(exam.id)
 
         return jsonify({'message': 'Slot booked successfully!', 'booking': booking.to_dict()}), 201
 
@@ -1053,6 +1110,7 @@ def create_app(config_class=DevelopmentConfig):
 
         booking.status = 'Cancelled'
         db.session.commit()
+        cache.invalidate_schedule_cache(exam.id)
 
         return jsonify({'message': 'Booking cancelled successfully.', 'booking': booking.to_dict()}), 200
 

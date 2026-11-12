@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, g
 from datetime import datetime
 from models import db, User, ExaminerProfile, Course, Examination, ExaminationRubric, ExaminationSlot, Booking, Evaluation
 from auth import roles_required
+from cache import cache
 from email_service import send_examiner_credentials_email
 
 admin_bp = Blueprint('admin_bp', __name__)
